@@ -63,7 +63,7 @@ npm run songs:pack     # Все песни одним файлом для ред
 npm run songs:merge -- файл.txt [--dry-run]  # Аккорды из файла помощника → songs-data/songs/ + линтер
 npm --prefix tools/chord-editor install  # Один раз: у редактора свои зависимости
 npm run chord-editor:dev    # Редактор аккордов на :3100 (tools/chord-editor/)
-npm run chord-editor:build  # → dist/chord-editor/chord-editor.html — один файл для помощника
+npm run chord-editor:build  # → dist/chord-editor/chord-editor.html — один файл (работает только по ссылке на таблицу)
 npm run chord-editor:publish [-- путь]  # Сборка + копия в клон Pages-репо как index.html (по умолчанию ../songs-chord-editor); git не трогает
 npm run chord-editor:mock-sync  # Мок Google Таблицы на :3102 (ключи admin-key, anna-key, ivan-key)
 npm run songs:sheet-push    # Залить песни в таблицу (CHORD_SYNC_URL, CHORD_SYNC_KEY в окружении)
@@ -151,7 +151,8 @@ npm run test:e2e:headed / test:e2e:ui
 │   ├── chordEditModel.js     # Редактор аккордов: строфа = текст + аккорды по смещению
 │   ├── songsBundle.js        # Бандл песен для редактора и мерж обратно
 │   ├── songFileParts.js      # Файл песни → варианты/части с позициями (зеркало parse.js)
-│   ├── chordEditView.js      # Часть песни → токены листа редактора
+│   ├── chordEditView.js      # Часть песни → токены листа редактора; граница букв по координате
+│   ├── chordEditGesture.js   # Редактор: касание/удержание/свайп, захват аккорда пальцем, геометрия лупы
 │   ├── chordSuggest.js       # Подсказки ввода: аккорды песни, аккорды тональности
 │   ├── transpose.js          # Транспонирование: разбор аккорда, сдвиг, выбор знаков
 │   ├── devMode.js            # Активация режима разработчика тапами по версии
@@ -1039,8 +1040,82 @@ E2E-сторожа два, и оба падают без фикса: «стре�
   скрипта и уходит в шапку бандла `songs:sheet-pull` — мерж по нему переносит
   аккорды. Клиент — `tools/chord-editor/src/sync.js`, включается ссылкой
   `?sync=<…/exec>&key=<ключ>`; запросы — POST JSON с `text/plain`, чтобы
-  браузер не слал OPTIONS. **CORS с настоящим Apps Script не проверен** —
-  проверено только на моке
+  браузер не слал OPTIONS. Проверено с настоящим Apps Script со страницы
+  `https://puld.github.io`: ответ приходит через редирект на
+  `script.googleusercontent.com` с `Access-Control-Allow-Origin: *`
+- **Меню «Помощники» в таблице** (`Code.gs`, решения — `sync-core.js`): добавить
+  помощника (ключ из двух `Utilities.getUuid`, повтор имени — отказ: в списке
+  песен помощник виден только по имени), ссылка выделенного, отозвать,
+  вернуть песню в свободные (по желанию со снятием аккордов), обновить ссылки.
+  Меню видит только тот, кому открыта сама таблица; веб-приложение помощников
+  новых действий не получило. Адрес `…/exec` спрашивается один раз и лежит в
+  свойствах скрипта — изнутри скрипта его надёжно не узнать
+- **Лист помощников — `users`** (`key | name | role | link | active`). Прежнее
+  имя `helpers` читается, пока таблицу не открыли, — `onOpen` переименует сам:
+  иначе смена имени в коде разом отключила бы все ключи. `link` — ячейка
+  «Открыть как …» со ссылкой. `active` — галочка: снята — «доступ
+  приостановлен», песни остаются за помощником; **пустая ячейка = включён**,
+  иначе появление колонки выключило бы всех. Отзыв (удаление строки) — навсегда:
+  взятые песни освобождаются, сданные остаются
+- **Колонка «Помощник» на листе `songs`** — одна формула в G2, имя по ключу из
+  `assignee`. Обёрнута в `ARRAY_CONSTRAIN(…, COUNTA(A2:A), 1)`: голая
+  `ARRAYFORMULA` заполнила бы лист пустыми строками до конца, и `getLastRow()`
+  считал бы их содержимым. Скрипт колонку не пишет и не читает; `syncLoad`
+  на всякий случай пропускает строки без имени песни
+- **Код в Apps Script заливается `clasp`** (`npx @google/clasp`), данные
+  развёртывания — в `tools/chord-editor/apps-script/.deploy/` (в `.gitignore`):
+  `cp ../Code.gs ../sync-core.js .`, `clasp push -f`,
+  `clasp deploy -i <deploymentId>` — новая версия на том же адресе. Скрипт в
+  таблице создаёт владелец («Расширения → Apps Script»): `clasp create
+  --parentId` требует прав на Диск. Подделка API Google для проверки меню
+  без таблицы в репозиторий не входит — правки `Code.gs` проверять так же
+- **Публикация — отдельный репозиторий** `puld/songs-chord-editor` (GitHub
+  Pages, только `index.html`): у песенника на Pages работает service worker
+  со своим `navigateFallback`, и чужая страница под его адресом могла бы задеть
+  приложение. `npm run chord-editor:publish [-- путь]` собирает и копирует в
+  клон (по умолчанию `../songs-chord-editor`), git не трогает
+- **Позиция выбирается жестом.** Мышь: нажал — каретка, повёл — каретка
+  следует (по буквам и по строке аккордов над ними — `nearestBoundary`),
+  отпустил — всплывашка. Палец: короткое касание — всплывашка сразу; удержание
+  (`HOLD_MS`) — выбор позиции с лупой; поехал раньше — прокрутка, жест
+  отдаётся браузеру. Аккорд хватается сразу, пальцем — и мимо надписи
+  (`TOUCH_GRAB_RADIUS`). Прокрутку во время жеста гасит `preventDefault` на
+  `touchmove` (`passive: false`): `touch-action` браузер читает только в начале
+  касания
+- **Лупа — клон разметки строфы**, а не снимок: те же классы и scoped-атрибуты,
+  поэтому стили листа к нему применяются. Предки листа (`song-container` …
+  `song-sheet`) клонируются поверхностно — без них у копии другой интервал
+  строк и колонка номера. Положение копии внутри окна меряется после
+  построения, поэтому лупа скрыта `visibility`, а не `display`. Строка стоит
+  ниже центра (`LOUPE_ANCHOR_Y`) — над ней место для аккорда. Клон строится в
+  том же обработчике, где аккорд «поехал», раньше перерисовки Vue — схваченный
+  в клоне помечается `dragging` вручную
+- **Аккорд «в руке»** — одно место со стрелками ‹ › и «приподнятой» карточкой
+  (фон страницы, тень, `scale`): под курсором, схваченный до сдвига, дальше —
+  копия у каретки (мышь) или в лупе (палец; копию под пальцем не рисуем).
+  Бледный оригинал — без оформления. Увеличение и подъём — свойства `scale` и
+  `translate`: `transform` надписи занят раскладкой. Размер шрифта копии
+  берётся у схваченной надписи: копия вне строфы, и `em` там считался бы от
+  шрифта страницы
+- **Тёмная тема** (`tools/chord-editor/src/theme.js`): класс `dark` на
+  `<html>` и переменные из `assets/css/main.css` — как в песеннике; выбор
+  «как в системе / светлая / тёмная» в localStorage, ставится до монтирования
+  (без мигания). Правила темы в scoped-стилях — через `html.dark …`, **не
+  `:global(.dark) …`**: Vue выбрасывает всё после `:global` и оставляет голое
+  `.dark { … }` — правило легло бы на страницу целиком. Зашитых цветов нет:
+  плашки и подсветки — `color-mix` с `var(--bg)`
+- **Файловый режим — только на дев-сервере** (`fileMode = import.meta.env.DEV`
+  в `App.vue`): бандл `songs:pack`, «Сохранить файл», черновик из файла.
+  Опубликованная сборка работает лишь с таблицей по личной ссылке, без неё
+  показывает «Откройте редактор по своей ссылке»: файл в обход таблицы нельзя
+  ни сдать, ни отследить. На дев-сервере открытие — крупная кнопка на пустом
+  экране, после загрузки «Другой файл…» в нижней строке и перетаскивание
+- **Телефон (до 760px)**: список и песня — два экрана (класс `phone-main` у
+  `.app`), «← Песни» в шапке, открытие песни кладёт запись в историю —
+  системная «назад» возвращает к списку. Колонка сетки — `minmax(0, 1fr)`:
+  голая `1fr` растягивалась по самому длинному названию. «Отменить/Вернуть» —
+  значками ↶ ↷, поля листа и клетки сетки аккордов уже. У всплывашки
+  `box-sizing: border-box` — иначе её поля вылезали за `max-width` по экрану
 - `lib/` — ESM без `"type": "module"` в `package.json` (он сломал бы CommonJS в
   `songs-data/`), поэтому CLI — `.mjs`, а npm-скрипты глушат
   `MODULE_TYPELESS_PACKAGE_JSON`
@@ -1213,7 +1288,7 @@ TailwindCSS расширяет цвета из CSS-переменных (`tailwi
 - Глобальные хелперы `setupTestDB()`, `cleanupTestDB()` (`test/setup.js`); моки Nuxt и fetch — в `test/helpers/`
 - Версия БД в тестах берётся из `lib/dbSchema.js` — отдельно в тестах не задаётся
 - Покрытие: `lib/**/*.js`, `composables/**/*.js`, provider v8, отчёты text/json/html
-- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordSuggest.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
+- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordEditGesture.test.js`, `lib/chordSuggest.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `tools/chord-editor/src/theme.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
 - Модульные синглтоны сбрасываются в `beforeEach`: `resetSearchIndex()` в тестах поиска, `invalidateSongsCache()` в тестах кэша — иначе состояние течёт между тестами
 
 ### E2E (Playwright)

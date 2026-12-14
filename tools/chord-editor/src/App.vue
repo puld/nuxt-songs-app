@@ -1,8 +1,8 @@
 <template>
   <div
     class="app"
-    :class="{ dropping }"
-    @dragover.prevent="state.mode === 'file' && (dropping = true)"
+    :class="{ dropping, 'phone-main': phoneMain }"
+    @dragover.prevent="fileMode && state.mode === 'file' && (dropping = true)"
     @dragleave.self="dropping = false"
     @drop.prevent="onDrop"
   >
@@ -26,7 +26,7 @@
             v-for="s in visibleSongs"
             :key="s.name"
             :class="{ active: s.name === state.currentName }"
-            @click="state.currentName = s.name"
+            @click="openSong(s.name)"
           >
             <span class="num">{{ s.number }}</span>
             <span class="title">{{ s.title }}</span>
@@ -52,7 +52,7 @@
           </template>
         </div>
         <!-- Открыть другой бандл — редкое действие, поэтому не в шапке -->
-        <label v-if="state.mode === 'file' && state.songs.length" class="file-link" title="Открыть другой файл песен (или перетащите его в окно)">
+        <label v-if="fileMode && state.mode === 'file' && state.songs.length" class="file-link" title="Открыть другой файл песен (или перетащите его в окно)">
           Другой файл…
           <input type="file" accept=".txt,text/plain" hidden @change="onPick" />
         </label>
@@ -71,25 +71,36 @@
 
       <template v-if="currentSong">
         <header class="toolbar">
+          <!-- Только на телефоне: список и песня там — два отдельных экрана -->
+          <button class="back" @click="backToList">← Песни</button>
           <h1>#{{ currentSong.number }} {{ currentSong.title }}</h1>
           <template v-if="state.mode === 'sync'">
-            <span class="status">{{ statusText(currentSong) }}</span>
+            <span class="status" :class="{ mine: editable }">{{ statusText(currentSong) }}</span>
             <button v-if="canClaim(currentSong)" class="primary" :disabled="state.sync.busy" @click="claimSong(currentSong.name)">
               Взять в работу
             </button>
             <template v-if="editable">
-              <button :disabled="!canUndo" title="Ctrl+Z" @click="undo">Отменить</button>
-              <button :disabled="!canRedo" title="Ctrl+Shift+Z" @click="redo">Вернуть</button>
-              <button :disabled="state.sync.busy" @click="releaseSong(currentSong.name)">Отказаться</button>
-              <button class="primary" :disabled="state.sync.busy || !currentSong.hasChords" @click="submitSong(currentSong.name)">
-                Сдать
-              </button>
+              <button class="icon-button" :disabled="!canUndo" title="Отменить последнее действие (Ctrl+Z)" aria-label="Отменить последнее действие" @click="undo">↶</button>
+              <button class="icon-button" :disabled="!canRedo" title="Повторить отменённое (Ctrl+Shift+Z)" aria-label="Повторить отменённое" @click="redo">↷</button>
+              <button
+                :disabled="state.sync.busy"
+                title="Вернуть песню в общий список — её сможет взять другой помощник. Неотправленные аккорды пропадут"
+                @click="releaseSong(currentSong.name)"
+              >Освободить песню</button>
+              <button
+                class="primary"
+                :disabled="state.sync.busy || !currentSong.hasChords"
+                title="Отправить в общую таблицу: аккорды увидят все. Поправить сможете только вы, снова взяв песню в работу"
+                @click="submitSong(currentSong.name)"
+              >Готово — отправить</button>
             </template>
           </template>
           <template v-else>
-            <button :disabled="!canUndo" title="Ctrl+Z" @click="undo">Отменить</button>
-            <button :disabled="!canRedo" title="Ctrl+Shift+Z" @click="redo">Вернуть</button>
-            <button class="primary" @click="download">Сохранить файл для отправки</button>
+            <button class="icon-button" :disabled="!canUndo" title="Отменить последнее действие (Ctrl+Z)" aria-label="Отменить последнее действие" @click="undo">↶</button>
+            <button class="icon-button" :disabled="!canRedo" title="Повторить отменённое (Ctrl+Shift+Z)" aria-label="Повторить отменённое" @click="redo">↷</button>
+            <button class="primary" @click="download">
+              Сохранить файл<span class="wide-only"> для отправки</span>
+            </button>
           </template>
           <span class="saved">{{ savedText }}</span>
         </header>
@@ -100,17 +111,21 @@
           :key="currentSong.name"
           :text="currentSong.text"
           :readonly="!editable"
-          @change="setSongText(currentSong.name, $event)"
+          @change="(text, group) => setSongText(currentSong.name, text, group)"
         />
       </template>
 
-      <div v-else-if="state.mode === 'file'" class="empty">
+      <div v-else-if="fileMode && state.mode === 'file'" class="empty">
         <label class="open-button">
           Открыть файл песен…
           <input type="file" accept=".txt,text/plain" hidden @change="onPick" />
         </label>
         <p>или перетащите его сюда (songs-bundle.txt).</p>
         <p>Работа сохраняется в этом браузере сама. Когда закончите — «Сохранить файл для отправки» и пришлите файл.</p>
+      </div>
+      <div v-else-if="state.mode === 'file'" class="empty">
+        <p><strong>Откройте редактор по своей ссылке</strong></p>
+        <p>Ссылку с вашим ключом выдаёт администратор — по ней загружаются песни из общей таблицы.</p>
       </div>
       <div v-else class="empty"><p>Загружаю песни из таблицы…</p></div>
     </main>
@@ -141,7 +156,39 @@ const SYNC_FILTERS = [
   { key: 'submitted', title: 'Сданные' },
 ]
 
+/**
+ * Работа с файлом (бандл songs:pack, «Сохранить файл») — только на
+ * дев-сервере. В опубликованной сборке редактор работает лишь с таблицей по
+ * личной ссылке: файл в обход таблицы нельзя ни сдать, ни отследить, кто его
+ * правит. В сборке Vite подставляет false: разметка файлового режима в
+ * файле остаётся, но не показывается, а черновик из файла не читается.
+ */
+const fileMode = import.meta.env.DEV
+
 const query = ref('')
+/**
+ * Телефон: список песен и песня — два экрана. Флаг «показана песня»; на
+ * широком экране обе колонки видны всегда, и он ни на что не влияет.
+ * Открытие песни кладёт запись в историю — системная «назад» возвращает к
+ * списку, а не уводит со страницы.
+ */
+const showSong = ref(false)
+const phoneMain = computed(() => !state.songs.length || (showSong.value && Boolean(currentSong.value)))
+
+function openSong(name) {
+  state.currentName = name
+  if (!showSong.value && window.matchMedia?.('(max-width: 760px)').matches) {
+    history.pushState({ editorSong: true }, '')
+  }
+  showSong.value = true
+}
+function backToList() {
+  if (history.state?.editorSong) history.back()
+  else showSong.value = false
+}
+function onPopState() {
+  showSong.value = false
+}
 const filter = ref('all')
 const dropping = ref(false)
 
@@ -201,7 +248,7 @@ function onPick(e) {
 
 function onDrop(e) {
   dropping.value = false
-  if (state.mode !== 'file') return
+  if (!fileMode || state.mode !== 'file') return
   const file = e.dataTransfer?.files?.[0]
   if (file) openFile(file)
 }
@@ -229,14 +276,19 @@ function onKey(e) {
 onMounted(() => {
   const config = syncConfigFromUrl()
   if (config) startSync(config)
-  else restoreDraft()
+  else if (fileMode) restoreDraft()
   window.addEventListener('keydown', onKey)
+  window.addEventListener('popstate', onPopState)
 })
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('popstate', onPopState)
+})
 </script>
 
 <style>
 body { margin: 0; }
+.back, .phone-only { display: none; }
 /* Поля ввода, полосы прокрутки и прочие встроенные элементы — в тон теме */
 html.dark { color-scheme: dark; }
 .app {
@@ -268,6 +320,8 @@ html.dark { color-scheme: dark; }
   cursor: pointer;
 }
 .theme-button:hover { border-color: var(--primary); }
+/* Отменить / повторить — значки: словами они путались с «Освободить песню» */
+.toolbar .icon-button { min-width: 2rem; padding-left: 0.4rem; padding-right: 0.4rem; font-size: 1.05rem; line-height: 1.2; }
 .file-link { flex: none; cursor: pointer; font-size: 0.8rem; color: var(--primary); white-space: nowrap; }
 .file-link:hover { text-decoration: underline; }
 .open-button {
@@ -365,4 +419,27 @@ html.dark { color-scheme: dark; }
 .error { margin: 1rem; padding: 0.75rem; background: color-mix(in srgb, #dc2626 15%, var(--bg)); color: color-mix(in srgb, #dc2626 70%, var(--text)); border-radius: 0.375rem; }
 .notice { margin: 1rem; padding: 0.75rem; background: color-mix(in srgb, #16a34a 15%, var(--bg)); color: color-mix(in srgb, #16a34a 70%, var(--text)); border-radius: 0.375rem; cursor: pointer; }
 .notice .close { float: right; }
+
+/* ---------------- Телефон ----------------
+   Две колонки не помещаются: список и песня — отдельные экраны (класс
+   phone-main у .app — показана песня или пустой экран загрузки) */
+@media (max-width: 760px) {
+  /* minmax(0, …): иначе колонка растянулась бы по самому длинному названию */
+  .app { grid-template-columns: minmax(0, 1fr); height: 100dvh; }
+  .wide-only { display: none; }
+  .phone-only { display: inline; }
+  .app .main { display: none; }
+  .app.phone-main .sidebar { display: none; }
+  .app.phone-main .main { display: block; }
+  .sidebar { border-right: none; }
+  .songs li { padding-top: 0.55rem; padding-bottom: 0.55rem; }
+  .back { display: inline-block; flex: none; }
+  .toolbar { flex-wrap: wrap; padding: 0.5rem 0.75rem; gap: 0.4rem; }
+  .toolbar h1 { flex: 1 1 calc(100% - 6rem); font-size: 1rem; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .saved { min-width: 0; flex-basis: 100%; }
+  /* «У вас в работе» на телефоне видно по кнопкам — строка нужна им */
+  .status.mine { display: none; }
+  .readonly-banner { margin: 0.5rem 0.75rem 0; }
+  .empty { margin: 15vh 1rem; }
+}
 </style>

@@ -169,12 +169,20 @@ export async function resetAll() {
 // Правка, отмена
 // ---------------------------------------------------------------------------
 
-export function setSongText(name, text) {
+/**
+ * @param {string} [group] правки с одной меткой подряд — один шаг «Отменить»:
+ *   всплывашка применяет аккорд на каждую букву, и отмена по букве была бы
+ *   мучением. Отменяется к тексту до первой правки группы
+ */
+export function setSongText(name, text, group) {
   const song = state.songs.find((s) => s.name === name)
   if (!song || song.text === text || !canEdit(song)) return
   const h = (state.history[name] ||= { undo: [], redo: [] })
-  h.undo.push(song.text)
-  if (h.undo.length > HISTORY_LIMIT) h.undo.shift()
+  if (!group || h.group !== group) {
+    h.undo.push(song.text)
+    if (h.undo.length > HISTORY_LIMIT) h.undo.shift()
+  }
+  h.group = group || null
   h.redo = []
   setText(song, text)
   scheduleSave()
@@ -185,6 +193,7 @@ function step(from, to) {
   const h = song && state.history[song.name]
   if (!h || !h[from].length || !canEdit(song)) return
   h[to].push(song.text)
+  h.group = null
   setText(song, h[from].pop())
   scheduleSave()
 }
@@ -283,7 +292,7 @@ export async function claimSong(name) {
 
 export async function releaseSong(name) {
   const song = state.songs.find((s) => s.name === name)
-  if (song.text !== song.original && !confirm('Несданные аккорды этой песни пропадут. Отказаться от песни?')) return
+  if (song.text !== song.original && !confirm('Освободить песню? Неотправленные аккорды этой песни пропадут.')) return
   await withBusy(async () => {
     const data = await syncCall(state.sync, 'release', { name })
     applyRemote(song, data.song)

@@ -32,8 +32,40 @@
             <span v-else class="part-label chorus-label">Припев:</span>
             <div class="content">
               <template v-for="(t, ti) in pv.view.tokens" :key="ti">
-                <span v-if="t.kind === 'char'" :class="t.cls" :data-src="t.src">{{ t.ch }}</span>
+                <span
+                  v-if="t.kind === 'char'"
+                  :class="t.cls"
+                  :data-src="t.src"
+                  :data-copy="t.copy || null"
+                  :data-pass="t.pass || null"
+                >{{ t.ch }}</span>
                 <br v-else-if="t.kind === 'br'" />
+                <span v-else-if="t.kind === 'sep'" class="copy-sep"> </span>
+                <!-- Закрывающий маркер повтора «/2р.» — он же кнопка «развернуть по
+                     проходам». У развёрнутого на его месте значок «свернуть» (стрелки
+                     навстречу); перечёркнутый — нельзя, у проходов свои аккорды.
+                     data-src — последний символ маркера: клик правее кнопки ставит
+                     аккорд сразу после повтора -->
+                <button
+                  v-else-if="t.kind === 'repeat-toggle'"
+                  class="repeat-marker repeat-toggle"
+                  :class="{ expanded: t.expanded, locked: t.expanded && !t.collapsible }"
+                  :disabled="t.expanded && !t.collapsible"
+                  :data-src="t.src"
+                  :data-copy="t.copy || null"
+                  :data-pass="t.pass || null"
+                  :title="toggleTitle(t)"
+                  :aria-label="toggleTitle(t)"
+                  @pointerdown.stop
+                  @click="toggleRepeat(t.id)"
+                >
+                  <svg v-if="t.expanded" class="collapse-icon" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M8 1v5M5 3.5 8 6l3-2.5M8 15v-5M5 12.5 8 10l3 2.5M2.5 8h11" />
+                    <path v-if="!t.collapsible" class="strike" d="M2 14 14 2" />
+                  </svg>
+                  <template v-else>{{ t.text }}</template>
+                </button>
+                <span v-else-if="t.kind === 'pass'" class="pass-label" :title="`${t.n}-й проход из ${t.count}`">{{ t.n }}-й</span>
                 <template v-else>
                   <template v-for="c in t.chords" :key="c.id">
                     <span
@@ -41,17 +73,30 @@
                       class="chord"
                       :class="chordClass(c)"
                       :data-chord="c.id"
-                    >{{ chordLabel(c) }}</span>
+                      :data-at="t.at"
+                      :data-copy="t.copy || null"
+                      :data-pass="t.pass || null"
+                      :data-count="t.passCount || null"
+                    >{{ chordLabel(c, t.bare) }}</span>
                     <i
                       v-else
                       class="chord-label"
                       :class="chordClass(c)"
                       :data-chord="c.id"
-                      :data-pause="t.pause ? t.at : null"
+                      :data-at="t.at"
+                      :data-copy="t.copy || null"
+                      :data-pass="t.pass || null"
+                      :data-count="t.passCount || null"
+                      :data-pause="hasGap(t) ? `${t.copy}|${t.at}` : null"
                       aria-hidden="true"
-                    >{{ chordLabel(c) }}</i>
+                    >{{ chordLabel(c, t.bare) }}</i>
                   </template>
-                  <span v-if="t.pause" class="pause-gap" :data-gap="t.at"></span>
+                  <span
+                    v-if="hasGap(t)"
+                    class="pause-gap"
+                    :class="{ 'in-word': !t.pause }"
+                    :data-gap="`${t.copy}|${t.at}`"
+                  ></span>
                 </template>
               </template>
             </div>
@@ -61,8 +106,14 @@
     </div>
 
     <div v-if="caret" class="caret" :class="caret.kind" :style="caretStyle">
-      <span v-if="dragGhost && !drag?.touch" class="caret-ghost with-arrows" :style="{ fontSize: drag.font }">{{ dragGhost }}</span>
     </div>
+    <!-- Старая позиция переносимого аккорда — бледная палочка и фантом
+         надписи над ней (слой поверх листа: распорка там уже схлопнулась) -->
+    <div v-if="origin" class="caret origin" :style="originStyle"></div>
+    <div v-if="origin && hand" class="origin-chord" :style="originChordStyle">{{ hand.text }}</div>
+    <!-- Аккорд «в руке»: увеличенная копия поверх фантома (сам аккорд в листе
+         полупрозрачный и раскладку не меняет) -->
+    <div v-if="hand" class="hand-chord with-arrows" :style="handStyle">{{ hand.text }}</div>
 
     <!-- Лупа над пальцем: увеличенная копия строфы, каретка в центре -->
     <div class="loupe" :class="{ hidden: !loupe }" :style="loupeStyle" aria-hidden="true">
@@ -78,11 +129,12 @@
       :key="popup.key"
       :mode="popup.mode"
       :initial="popup.chord"
+      :note="popup.note"
       :suggestions="suggestions"
       :diatonic-chords="diatonic"
       :x="popup.x"
       :y="popup.y"
-      @apply="onApply"
+      @change="onPopupChange"
       @remove="onRemove"
       @add-after="onAddAfter"
       @close="closePopup"
@@ -92,9 +144,9 @@
 
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { parseChordText, serialize, insertChord, updateChord, removeChord, moveChord } from '../../../lib/chordEditModel.js'
+import { parseChordText, serialize, insertChord, updateChord, removeChord, moveChord, normalizePasses, splitPass } from '../../../lib/chordEditModel.js'
 import { songFileParts } from '../../../lib/songFileParts.js'
-import { partView, nearestBoundary } from '../../../lib/chordEditView.js'
+import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEditView.js'
 import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
@@ -133,21 +185,87 @@ const drag = ref(null)
 const model = computed(() => parseChordText(props.text))
 const parsed = computed(() => songFileParts(model.value.plain))
 const variants = computed(() => parsed.value?.variants ?? [])
+/**
+ * Развёрнутые повторы — смещения их начала в файле. Состояние экрана, а не
+ * песни: в файле повтор всегда записан один раз. При открытии песни
+ * разворачиваются те, где уже есть пометки проходов, — иначе они видны
+ * только как «2:Dm» над общим текстом.
+ */
+const expandedRepeats = ref(new Set(
+  variants.value.flatMap((v) => v.parts.flatMap((part) => passRepeatIds(model.value.plain, model.value.chords, part)))
+))
+function toggleTitle(t) {
+  if (!t.expanded) return `Развернуть повтор по проходам (${t.count}) — у каждого прохода свои аккорды`
+  return t.collapsible
+    ? 'Свернуть повтор: у проходов одинаковые аккорды'
+    : 'Свернуть нельзя: у проходов разные аккорды. Сделайте их общими или уберите пометки проходов'
+}
+function toggleRepeat(id) {
+  const next = new Set(expandedRepeats.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedRepeats.value = next
+}
+
+/**
+ * Живой предпросмотр переноса: пока аккорд тащат, лист рисуется так, будто
+ * он уже стоит на новом месте (слово раздвигается сразу). В файл ничего не
+ * пишется до отпускания; Esc возвращает лист как был.
+ */
+const preview = ref(null) // { model, id } — id перенесённого аккорда в model
+const viewModel = computed(() => preview.value?.model || model.value)
+
 const partViews = computed(() => {
   const variant = variants.value[variantIndex.value] || variants.value[0]
   if (!variant) return []
-  return variant.parts.map((part) => ({ part, view: partView(model.value.plain, model.value.chords, part) }))
+  return variant.parts.map((part) => ({
+    part,
+    view: partView(viewModel.value.plain, viewModel.value.chords, part, { expanded: expandedRepeats.value }),
+  }))
 })
 
 const suggestions = computed(() => songChordsByFrequency(props.text).slice(0, 12))
 const diatonic = computed(() => diatonicChords(model.value.chords[0]?.text))
 
-const chordLabel = (c) => (c.passes ? `${c.passes}:${c.text}` : c.text)
+/**
+ * Раздвинуть текст под кластером — только когда надписей над строкой больше
+ * одной, и в слове, и между словами: иначе они налезли бы друг на друга.
+ * Один аккорд перед пробелом пробел не раздвигает (решение пользователя:
+ * шире ставший пробел только мешал). Строчные аккорды ({_G}) и так стоят в
+ * тексте.
+ */
+const hasGap = (t) => t.chords.filter((c) => !c.inline).length > 1
+
+/** В копии прохода префикс «2:» не нужен — проход ясен из копии (`bare`). */
+const chordLabel = (c, bare = false) => (c.passes && !bare ? `${c.passes}:${c.text}` : c.text)
+/** Аккорд «в руке» в показываемой модели: в предпросмотре — перенесённый. */
+const handId = computed(() => (preview.value ? preview.value.id : drag.value?.id))
 const chordClass = (c) => ({
-  // Схвачен — сразу при нажатии, ещё до сдвига: видно, что аккорд «в руке»
-  grabbed: drag.value?.id === c.id,
-  dragging: drag.value?.active && drag.value.id === c.id,
+  // Фантом — сразу при нажатии: аккорд остаётся в раскладке полупрозрачным,
+  // а поверх висит его увеличенная копия (hand)
+  phantom: Boolean(drag.value) && handId.value === c.id,
   selected: popup.value?.chord?.id === c.id,
+})
+
+/** Копия аккорда «в руке» и старая позиция — координаты в листе, ставятся после раскладки. */
+const hand = ref(null) // { left, top, text, font }
+const origin = ref(null) // { x, y, height }
+const handStyle = computed(() => hand.value && {
+  left: `${hand.value.left}px`,
+  top: `${hand.value.top}px`,
+  fontSize: hand.value.font,
+})
+const originChordStyle = computed(() => {
+  if (!origin.value || !hand.value) return null
+  const label = origin.value.label
+  return label
+    ? { left: `${label.x}px`, top: `${label.y}px`, fontSize: hand.value.font, transform: 'none' }
+    : { left: `${origin.value.x}px`, top: `${origin.value.y}px`, fontSize: hand.value.font }
+})
+const originStyle = computed(() => origin.value && {
+  left: `${origin.value.x - 1}px`,
+  top: `${origin.value.y}px`,
+  height: `${origin.value.height}px`,
 })
 
 /** Надпись у каретки во время перетаскивания — куда встанет аккорд. */
@@ -162,18 +280,88 @@ watch(() => props.text, () => {
 })
 
 // ---------------------------------------------------------------------------
-// Раскладка надписей — как в SongDisplay, плюс раздвинутые паузы
+// Раскладка надписей — как в SongDisplay, плюс распорки под кластерами
 // ---------------------------------------------------------------------------
 
 /**
- * Пауза в редакторе раздвигает текст на ширину своих аккордов: иначе её
- * кластер уезжал бы на следующее слово и не отличался от аккордов слога.
- * В песеннике так не делается (вопрос отложен, см. бэклог docs/roadmap.md) —
- * здесь важнее однозначность, а экран ноутбука широкий.
+ * Кластер из нескольких аккордов раздвигает текст на ширину своих надписей
+ * (распорка `.pause-gap`, см. hasGap): иначе они налезли бы друг на друга
+ * или уехали на соседний слог. Одиночный аккорд текст не раздвигает. В
+ * песеннике распорок нет (вопрос отложен, см. бэклог docs/roadmap.md).
  */
 function layoutChords() {
   const root = sheet.value
   if (!root) return
+  // Замер без оформления «в руке» (увеличение, подъём): иначе схваченный
+  // аккорд раздвигал бы свой кластер, и текст дёргался бы при захвате
+  root.classList.add('measuring')
+  try {
+    layoutBlocks(root)
+  } finally {
+    root.classList.remove('measuring')
+  }
+  afterLayout()
+}
+
+/**
+ * После раскладки — всё, что зависит от положения надписей: копия «в руке»
+ * поверх фантома, палочки новой и старой позиции, лупа. В предпросмотре текст
+ * сдвигается, и прежние координаты уже неверны.
+ */
+function afterLayout() {
+  const d = drag.value
+  if (!d) {
+    hand.value = null
+    origin.value = null
+    return
+  }
+  const copy = preview.value ? d.target?.copy || '' : d.copy
+  const sel = `[data-chord="${handId.value}"]`
+  const el = sheet.value.querySelector(`${sel}${copy ? `[data-copy="${copy}"]` : ':not([data-copy])'}`) || sheet.value.querySelector(sel)
+  if (el) {
+    const r = el.getBoundingClientRect()
+    const h = host.value.getBoundingClientRect()
+    hand.value = {
+      left: r.left - h.left + host.value.scrollLeft,
+      top: r.top - h.top + host.value.scrollTop,
+      text: el.textContent.trim(),
+      font: getComputedStyle(el).fontSize,
+    }
+  }
+  if (d.active && d.target) {
+    const partEl = sheet.value.querySelector(`[data-part="${d.target.part}"]`)
+    const point = partEl && caretPoint(partEl, d.target.at, d.target.copy)
+    if (point) {
+      caret.value = { ...d.target, ...point }
+      // Насколько сдвинулся текст под новой позицией при перерисовке
+      if (d.before) {
+        const shift = d.shift || { x: 0, y: 0 }
+        d.shift = { x: shift.x + point.clientX - d.before.x, y: shift.y + point.clientBottom - d.before.y }
+        d.before = null
+      }
+    }
+    const fromEl = sheet.value.querySelector(`[data-part="${d.origin.part}"]`)
+    const moved = d.target.at !== d.origin.at || (d.target.copy || '') !== d.origin.copy
+    origin.value = moved && fromEl ? caretPoint(fromEl, d.origin.at, d.origin.copy) : null
+    // Фантом надписи на старом месте — следом за оставшимися там аккордами
+    // кластера (переносимый стоял после них), иначе — над палочкой
+    if (origin.value) {
+      const sel = `[data-at="${d.origin.at}"]${d.origin.copy ? `[data-copy="${d.origin.copy}"]` : ':not([data-copy])'}`
+      const rest = [...fromEl.querySelectorAll(sel)].filter((el) => !el.classList.contains('phantom'))
+      if (rest.length) {
+        const h = host.value.getBoundingClientRect()
+        const last = rest[rest.length - 1].getBoundingClientRect()
+        origin.value.label = { x: last.right + CHORD_GAP - h.left + host.value.scrollLeft, y: last.top - h.top + host.value.scrollTop }
+      }
+    }
+    if (d.touch && d.last) {
+      loupePart = -1 // клон строфы устарел: текст в предпросмотре сдвинулся
+      updateLoupe(d.last.x, d.last.y)
+    }
+  }
+}
+
+function layoutBlocks(root) {
   for (const block of root.querySelectorAll('.content')) {
     const labels = [...block.querySelectorAll('.chord-label')]
     for (const el of labels) el.style.transform = ''
@@ -232,42 +420,61 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !sheet.value?.contains(el)) return null
+  if (!el || !sheet.value?.contains(el) || el.closest('.repeat-toggle')) return null
   const partEl = el.closest('[data-part]')
   if (!partEl) return null
 
   let src
   let after
+  // Копия развёрнутого повтора: ключ копии нужен, чтобы найти на экране
+  // именно эту копию символа, номер прохода — для пометки аккорда
+  let copy = ''
+  let pass = null
   const charEl = el.closest('[data-src]')
   if (charEl) {
     const rect = charEl.getBoundingClientRect()
     src = Number(charEl.dataset.src)
     after = clientX > rect.left + rect.width / 2
+    copy = charEl.dataset.copy || ''
+    pass = Number(charEl.dataset.pass) || null
   } else {
     if (!el.closest('.content')) return null
     const boxes = []
     for (const ch of partEl.querySelectorAll('[data-src]')) {
       const r = ch.getBoundingClientRect()
-      if (r.width > 0) boxes.push({ src: Number(ch.dataset.src), left: r.left, right: r.right, top: r.top, bottom: r.bottom })
+      if (r.width > 0) {
+        boxes.push({
+          src: Number(ch.dataset.src),
+          copy: ch.dataset.copy || '',
+          pass: Number(ch.dataset.pass) || null,
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+        })
+      }
     }
     const near = nearestBoundary(boxes, clientX, clientY)
     if (!near) return null
-    src = near.src
-    after = near.after
+    ;({ src, after, copy, pass } = near)
   }
 
   const { view } = partViews.value[Number(partEl.dataset.part)]
   const at = view.snap(src + (after ? 1 : 0))
   const kind = view.kind(at)
   if (kind === 'invalid') return null
-  const point = caretPoint(partEl, at)
-  return point && { at, kind, part: Number(partEl.dataset.part), ...point }
+  const point = caretPoint(partEl, at, copy)
+  return point && { at, kind, part: Number(partEl.dataset.part), copy, pass, ...point }
 }
 
-/** Где на экране граница перед позицией `at`: левый край её буквы или правый край предыдущей. */
-function caretPoint(partEl, at) {
-  const own = partEl.querySelector(`[data-src="${at}"]`)
-  const prev = partEl.querySelector(`[data-src="${at - 1}"]`)
+/**
+ * Где на экране граница перед позицией `at`: левый край её буквы или правый
+ * край предыдущей — в той же копии развёрнутого повтора (`copy`).
+ */
+function caretPoint(partEl, at, copy = '') {
+  const sel = (src) => (copy ? `[data-src="${src}"][data-copy="${copy}"]` : `[data-src="${src}"]:not([data-copy])`)
+  const own = partEl.querySelector(sel(at))
+  const prev = partEl.querySelector(sel(at - 1))
   const ref = own && own.getBoundingClientRect().width > 0 ? own : prev || own
   if (!ref) return null
   const r = ref.getBoundingClientRect()
@@ -334,7 +541,8 @@ function onPointerDown(e) {
     return
   }
   const isTouch = e.pointerType === 'touch'
-  let chordId = Number(e.target.closest?.('[data-chord]')?.dataset.chord ?? NaN)
+  const chordEl = e.target.closest?.('[data-chord]')
+  let chordId = Number(chordEl?.dataset.chord ?? NaN)
   if (Number.isNaN(chordId) && isTouch) chordId = nearestChordWithin(chordBoxes(), e.clientX, e.clientY) ?? NaN
 
   // Без preventDefault браузер после нашего обработчика выполнит своё действие
@@ -347,7 +555,20 @@ function onPointerDown(e) {
     // строфы, и em там считался бы от шрифта страницы, а не текста
     const labelEl = sheet.value.querySelector(`[data-chord="${chordId}"]`)
     const font = labelEl ? getComputedStyle(labelEl).fontSize : '15px'
-    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font }
+    // Копия развёрнутого повтора, где схватили аккорд: общий аккорд виден в
+    // каждой, а окно правки должно открыться у той, по которой кликнули
+    const copy = chordEl?.dataset.copy || ''
+    // Проход копии и число проходов: общий аккорд, тронутый в копии, касается только её
+    const pass = Number(chordEl?.dataset.pass) || null
+    const count = Number(chordEl?.dataset.count) || null
+    // Старая позиция — для бледной палочки во время переноса
+    const fromEl = chordEl || labelEl
+    const origin = {
+      at: model.value.chords.find((c) => c.id === chordId)?.at,
+      copy: fromEl?.dataset.copy || '',
+      part: Number(fromEl?.closest('[data-part]')?.dataset.part ?? 0),
+    }
+    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin }
     listen(true)
     return
   }
@@ -395,8 +616,24 @@ function onGestureMove(e) {
   if (d) {
     if (!d.active && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < DRAG_THRESHOLD) return
     d.active = true
-    caret.value = hitTest(e.clientX, e.clientY)
-    if (d.touch) updateLoupe(e.clientX, e.clientY)
+    d.last = { x: e.clientX, y: e.clientY }
+    // После смены позиции текст в предпросмотре сдвигается (распорка на
+    // старом месте схлопнулась, на новом раскрылась, у строфы поменялся
+    // интервал строк), а указатель — нет. Сдвиг текста копится в d.shift
+    // (см. afterLayout) и прибавляется к указателю: он «видит» ту же букву,
+    // что и до перерисовки, — иначе аккорд перескакивал бы через буквы и строки
+    const shift = d.shift || { x: 0, y: 0 }
+    const hit = hitTest(e.clientX + shift.x, e.clientY + shift.y)
+    if (hit && acceptTarget(d, hit)) {
+      // Где была каретка до перерисовки — сравнить с тем, где окажется после
+      d.before = { x: hit.clientX, y: hit.clientBottom }
+      d.target = hit
+      d.changedAt = { x: e.clientX, y: e.clientY }
+      caret.value = hit
+      preview.value = moveToTarget(d, hit) // раскладка → afterLayout поправит палочки и копию
+    } else if (d.touch) {
+      updateLoupe(e.clientX, e.clientY)
+    }
     return
   }
   if (placing.value) {
@@ -411,29 +648,70 @@ function onGestureEnd() {
   if (touch) {
     const hit = hitTest(touch.x0, touch.y0)
     endGesture()
-    if (hit) openPopup({ mode: 'insert', at: hit.at, point: hit })
+    if (hit) openPopup({ mode: 'insert', at: hit.at, pass: hit.pass, point: hit })
     return
   }
   const d = drag.value
   const place = placing.value
-  const target = caret.value
+  const target = d ? d.target : caret.value
   endGesture()
   if (place) {
-    if (target) openPopup({ mode: 'insert', at: target.at, point: target })
+    if (target) openPopup({ mode: 'insert', at: target.at, pass: target.pass, point: target })
     return
   }
   if (!d) return
   if (d.active) {
-    if (target) change(moveChord(model.value, d.id, target.at))
+    if (target) change(moveToTarget(d, target).model)
     return
   }
   // Короткое нажатие без сдвига — правка аккорда
   const chord = model.value.chords.find((c) => c.id === d.id)
-  const el = sheet.value.querySelector(`[data-chord="${d.id}"]`)
+  const el = sheet.value.querySelector(`[data-chord="${d.id}"]${d.copy ? `[data-copy="${d.copy}"]` : ''}`)
   if (chord && el) {
     const r = el.getBoundingClientRect()
-    openPopup({ mode: 'edit', chord, point: { clientX: r.left, clientBottom: r.bottom } })
+    openPopup({ mode: 'edit', chord, inCopy: Boolean(d.copy), pass: d.pass, count: d.count, point: { clientX: r.left, clientBottom: r.bottom } })
   }
+}
+
+/** Сдвиг указателя от точки прошлой смены позиции, после которого её можно сменить снова, px. */
+const PREVIEW_HYSTERESIS = 8
+
+/**
+ * Принять новую позицию предпросмотра. Сразу после смены текст под
+ * указателем сдвигается (слово раздвинулось или сомкнулось), и hitTest может
+ * дать соседнюю позицию, хотя рука не двигалась, — без порога аккорд прыгал
+ * бы туда-обратно. Поэтому сменить позицию можно, только отойдя от точки
+ * прошлой смены на PREVIEW_HYSTERESIS.
+ */
+function acceptTarget(d, hit) {
+  const key = (t) => `${t.part}|${t.copy || ''}|${t.at}`
+  if (!d.target) return true
+  if (key(hit) === key(d.target)) return false
+  return Math.hypot(d.last.x - d.changedAt.x, d.last.y - d.changedAt.y) >= PREVIEW_HYSTERESIS
+}
+
+/** Повтор копии: ключ без номера прохода в конце («…79:2/» → «…79»). */
+const copyRepeat = (copy) => (copy || '').replace(/:\d+\/$/, '')
+
+/**
+ * Перенос аккорда на позицию под курсором. В копию развёрнутого повтора
+ * аккорд встаёт только для её прохода. Общий аккорд, схваченный в копии
+ * и перенесённый в пределах своего повтора, сперва раздваивается
+ * (`splitPass`): двигается только аккорд этого прохода, остальные проходы
+ * свой не теряют. Совпавшее сводится обратно (`normalizePasses`).
+ */
+function moveToTarget(d, target) {
+  let m = model.value
+  let id = d.id
+  const chord = m.chords.find((c) => c.id === id)
+  if (chord && !chord.passes && d.pass && target.pass && copyRepeat(d.copy) === copyRepeat(target.copy)) {
+    ;({ model: m, id } = splitPass(m, id, d.pass, d.count))
+  }
+  let next = moveChord(m, id, target.at)
+  // Перенесённый в копию прохода — только этому проходу, откуда бы его ни
+  // взяли: аккорд из-за повтора иначе стал бы общим и встал во все копии
+  if (target.pass) next = updateChord(next, id, { passes: String(target.pass) })
+  return { model: normalizePasses(next), id }
 }
 
 /** Браузер забрал жест себе (прокрутка, системный жест) — ничего не меняем. */
@@ -443,6 +721,9 @@ function onGestureCancel() {
 
 function endGesture() {
   listen(false)
+  preview.value = null
+  hand.value = null
+  origin.value = null
   if (touch) clearTimeout(touch.timer)
   touch = null
   drag.value = null
@@ -507,10 +788,6 @@ function updateLoupe(fingerX, fingerY) {
     // parent — самый внешний предок, sheetCopy — сам лист (song-sheet)
     const clone = partEl.cloneNode(true)
     clone.style.margin = '0'
-    // Клон строится в том же обработчике, где аккорд «поехал», — раньше, чем
-    // Vue перерисует классы: схваченный в копии сразу помечаем поехавшим
-    // (бледный, без стрелок — стрелки у копии над кареткой лупы)
-    for (const el of clone.querySelectorAll('.grabbed')) el.classList.add('dragging')
     sheetCopy.appendChild(clone)
     inner.appendChild(parent)
     // Замер — без увеличения; лупа скрыта visibility, а не display, поэтому
@@ -569,49 +846,127 @@ onUnmounted(() => {
 // ---------------------------------------------------------------------------
 
 let popupKey = 0
-function openPopup({ mode, at, chord = null, after, point }) {
+/**
+ * Всплывашка без кнопки «Сохранить»: каждое изменение поля и галочки сразу
+ * попадает в текст. Сессия держит номер аккорда (`id`) — после каждого
+ * разбора id равен номеру аккорда по порядку, поэтому у только что
+ * вставленного он берётся из его места в новом списке, а не из insertChord.
+ * `group` склеивает правки одной всплывашки в один шаг «Отменить».
+ */
+function openPopup({ mode, at, chord = null, after, pass = null, count = null, inCopy = false, point }) {
   const width = Math.min(544, window.innerWidth - 16)
   popup.value = {
     key: ++popupKey,
+    group: `popup-${Date.now()}-${popupKey}`,
     mode,
     at,
     after,
     chord,
+    id: chord ? chord.id : null,
+    created: false,
+    // Проход копии развёрнутого повтора: новый аккорд встанет только в него
+    pass,
+    // Общий аккорд, открытый в копии: первая правка отделит этот проход
+    split: Boolean(mode === 'edit' && chord && !chord.passes && pass && count >= 2) && { pass, count },
+    note: passNote({ mode, chord, pass, inCopy }),
     x: Math.max(8, Math.min(point.clientX - 24, window.innerWidth - width - 8)),
     y: Math.min(point.clientBottom + 8, window.innerHeight - 380),
   }
 }
 
+/** Подпись во всплывашке: к какому проходу относится аккорд. */
+function passNote({ mode, chord, pass, inCopy }) {
+  if (mode === 'insert') return pass ? `Только ${pass}-й проход повтора` : ''
+  if (chord?.passes) return `Проход ${chord.passes}`
+  return inCopy && pass ? `Общий для всех проходов — правка изменит только ${pass}-й` : ''
+}
+
 function closePopup() {
+  const p = popup.value
   popup.value = null
   caret.value = null
+  // Пометки проходов сводятся при закрытии, а не на каждую букву: сведение
+  // меняет номера аккордов, а всплывашка держит номер своего. После nextTick —
+  // правка, отправленная прямо перед закрытием (клик по сетке), к этому
+  // моменту уже пришла в props, и сведение не затрёт её старым текстом
+  if (p) {
+    nextTick(() => {
+      const normalized = normalizePasses(model.value)
+      if (serialize(normalized) !== props.text) change(normalized, p.group)
+    })
+  }
 }
 
-function change(next) {
-  emit('change', serialize(next))
+function change(next, group) {
+  emit('change', serialize(next), group)
 }
 
-function onApply({ text, inline }) {
+/**
+ * Поле или галочка изменились. Вставка: первая буква ставит аккорд, дальше он
+ * правится; стёрли текст у только что поставленного — аккорд убирается.
+ * У существующего аккорда пустое поле его не удаляет (на это «Удалить») —
+ * меняется только галочка.
+ */
+function onPopupChange({ text, inline }) {
   const p = popup.value
   if (!p) return
-  if (p.mode === 'edit') {
-    change(updateChord(model.value, p.chord.id, { text, inline }))
-  } else {
-    change(insertChord(model.value, p.at, { text, inline }, p.after === undefined ? {} : { after: p.after }).model)
+  const t = text.trim()
+  let m = model.value
+  if (p.id == null) {
+    if (!t) return
+    const r = insertChord(m, p.at, { text: t, inline, passes: p.pass ? String(p.pass) : null }, p.after === undefined ? {} : { after: p.after })
+    const id = r.model.chords.findIndex((c) => c.id === r.id)
+    change(r.model, p.group)
+    popup.value = { ...p, id, created: true, mode: 'edit', chord: { ...r.model.chords[id], id } }
+    return
   }
-  closePopup()
+  // Общий аккорд, открытый в копии: первая правка отделяет этот проход, и
+  // дальше всплывашка правит уже его аккорд
+  if (p.split) {
+    const r = splitPass(m, p.id, p.split.pass, p.split.count)
+    m = r.model
+    // В m у отделённого аккорда id ещё «максимум + 1»; после разбора текста
+    // его номер — место в списке, его и держит всплывашка
+    const id = m.chords.findIndex((c) => c.id === r.id)
+    popup.value = { ...p, id, split: false, note: `Проход ${p.split.pass}`, chord: { ...p.chord, id } }
+    return onPopupChangeOn(m, popup.value, t, inline, r.id)
+  }
+  return onPopupChangeOn(m, p, t, inline, p.id)
+}
+
+/** `idInM` — id аккорда в модели `m` (после splitPass он не равен месту в списке). */
+function onPopupChangeOn(m, p, t, inline, idInM) {
+  if (!t) {
+    if (p.created) {
+      change(removeChord(m, idInM), p.group)
+      popup.value = { ...p, id: null, created: false, mode: 'insert', chord: null }
+    } else {
+      change(updateChord(m, idInM, { inline }), p.group)
+    }
+    return
+  }
+  change(updateChord(m, idInM, { text: t, inline }), p.group)
+  popup.value = { ...p, chord: { ...p.chord, text: t, inline } }
 }
 
 function onRemove() {
   const p = popup.value
-  if (p?.mode === 'edit') change(removeChord(model.value, p.chord.id))
+  if (p?.id != null) {
+    // Общий аккорд, открытый в копии, удаляется только из её прохода
+    if (p.split) {
+      const r = splitPass(model.value, p.id, p.split.pass, p.split.count)
+      change(removeChord(r.model, r.id), p.group)
+    } else {
+      change(removeChord(model.value, p.id), p.group)
+    }
+  }
   closePopup()
 }
 
 /** «+ ещё аккорд после»: новая всплывашка ввода в тот же кластер, сразу за этим аккордом. */
 function onAddAfter() {
   const p = popup.value
-  if (!p?.chord) return
+  if (p?.id == null) return
   openPopup({ mode: 'insert', at: p.chord.at, after: p.chord.id, point: { clientX: p.x + 24, clientBottom: p.y - 8 } })
 }
 </script>
@@ -647,50 +1002,56 @@ function onAddAfter() {
   outline-offset: 1px;
   border-radius: 2px;
 }
-/* Аккорд «в руке» — схваченный, пока не поехал, и его копия у каретки:
-   то же начертание, что у всех надписей, но «приподнят» — карточка цвета
-   фона, мягкая тень, чуть крупнее. В тёмной теме тень не видна, поэтому там
-   наоборот подсветка снизу — как у парящей мебели. Увеличение и подъём —
-   свойства scale/translate: transform у надписи занят раскладкой (inline).
-   Поля карточки компенсируются отрицательными margin, чтобы буквы не
-   сдвинулись. Селектор с классом надписи — иначе его перебивал бы :hover */
-.content :deep(.chord-label.grabbed),
-.content :deep(.chord.grabbed) {
-  background: var(--bg);
-  padding: 2px 5px;
-  margin: -2px 0 0 -5px;
-  border-radius: 6px;
+/* Фантом: схваченный аккорд остаётся в раскладке на своём (в предпросмотре —
+   на новом) месте полупрозрачным. Размер у него прежний — текст не дёргается */
+.content :deep(.phantom) {
+  opacity: 0.35;
   outline: none;
-  scale: 1.12;
-  translate: 0 -3px;
-  box-shadow: 0 6px 14px -2px rgb(0 0 0 / 0.25), 0 2px 4px rgb(0 0 0 / 0.12);
-  cursor: grabbing;
+  pointer-events: none;
 }
-/* Во время перетаскивания исходное место остаётся видно, а сквозь надпись
-   курсор «видит» текст под ней */
+/* Аккорд «в руке» — увеличенная копия поверх фантома: начертание надписи,
+   карточка цвета фона и тень. Отдельный слой — в раскладке не участвует */
+.hand-chord {
+  position: absolute;
+  z-index: 15;
+  pointer-events: none;
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--chord-color);
+  background: var(--bg);
+  border-radius: 4px;
+  box-shadow: 0 0 0 4px var(--bg), 0 6px 14px 2px rgb(0 0 0 / 0.25), 0 2px 6px 3px rgb(0 0 0 / 0.12);
+  transform: translateY(-3px) scale(1.12);
+}
 /* Тёмная тема: поверхность чуть светлее фона и совсем лёгкое свечение снизу
-   вместо тени — сильное выглядело коряво */
-/* html.dark, а не :global(.dark): Vue выбрасывает всё после :global и
-   оставил бы голое .dark { … } — правило легло бы на саму страницу */
-html.dark .content :deep(.chord-label.grabbed),
-html.dark .content :deep(.chord.grabbed),
+   вместо тени. html.dark, а не :global(.dark): Vue выбрасывает всё после
+   :global и оставил бы голое .dark { … } — правило легло бы на страницу */
+html.dark .hand-chord,
 html.dark .caret-ghost {
   background: color-mix(in srgb, var(--bg) 80%, white);
-  box-shadow: 0 6px 14px -6px rgb(255 255 255 / 0.18), 0 0 0 1px rgb(255 255 255 / 0.1);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg) 80%, white), 0 8px 14px -2px rgb(255 255 255 / 0.18), 0 0 0 5px rgb(255 255 255 / 0.1);
 }
-/* Селектор с классом надписи и grabbed — сильнее правила «в руке» выше */
-.content :deep(.chord-label.grabbed.dragging),
-.content :deep(.chord.grabbed.dragging),
-.content :deep(.dragging) {
-  opacity: 0.4;
-  outline: none;
-  background: none;
-  box-shadow: none;
-  padding: 0;
-  margin: 0;
-  scale: none;
-  translate: none;
+/* Фантом на старой позиции: надпись над палочкой, как стояла */
+.origin-chord {
+  position: absolute;
+  z-index: 14;
   pointer-events: none;
+  transform: translateY(calc(-100% - 0.35rem));
+  font-style: italic;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--chord-color);
+  opacity: 0.35;
+}
+/* Старая позиция переносимого аккорда */
+.caret.origin {
+  width: 0;
+  background: none;
+  border-left: 2px dashed var(--text-secondary);
+  opacity: 0.6;
 }
 .sheet-host.drag-active,
 .sheet-host.drag-active .content :deep(.chord-label),
@@ -707,11 +1068,11 @@ html.dark .caret-ghost {
 }
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::before,
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::before,
-.content :deep(.grabbed:not(.dragging))::before,
+.hand-chord::before,
 .caret-ghost.with-arrows::before,
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::after,
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::after,
-.content :deep(.grabbed:not(.dragging))::after,
+.hand-chord::after,
 .caret-ghost.with-arrows::after {
   position: absolute;
   top: 50%;
@@ -724,7 +1085,7 @@ html.dark .caret-ghost {
 }
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::before,
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::before,
-.content :deep(.grabbed:not(.dragging))::before,
+.hand-chord::before,
 .caret-ghost.with-arrows::before {
   content: '‹';
   right: 100%;
@@ -732,7 +1093,7 @@ html.dark .caret-ghost {
 }
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::after,
 .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::after,
-.content :deep(.grabbed:not(.dragging))::after,
+.hand-chord::after,
 .caret-ghost.with-arrows::after {
   content: '›';
   left: 100%;
@@ -742,7 +1103,7 @@ html.dark .caret-ghost {
   position: absolute;
   bottom: 100%;
   left: 0;
-  margin: 0 0 4px -5px;
+  margin: 0 0 8px 0;
   /* Начертание надписи аккорда (song-sheet.css: .chord-label); размер — от
      схваченной надписи, через style */
   font-style: italic;
@@ -752,17 +1113,21 @@ html.dark .caret-ghost {
   white-space: nowrap;
   /* «Приподнят» — как схваченный аккорд выше */
   background: var(--bg);
-  padding: 2px 5px;
-  border-radius: 6px;
+  border-radius: 4px;
   scale: 1.12;
-  box-shadow: 0 6px 14px -2px rgb(0 0 0 / 0.25), 0 2px 4px rgb(0 0 0 / 0.12);
+  box-shadow: 0 0 0 4px var(--bg), 0 6px 14px 2px rgb(0 0 0 / 0.25), 0 2px 6px 3px rgb(0 0 0 / 0.12);
 }
+/* Распорка внутри слова — место под несколько аккордов одного слога. Пунктир
+   по линии букв связывает половинки («же___лание» — одно слово) */
+.content :deep(.pause-gap.in-word) {
+  border-bottom: 1px dashed var(--text-secondary);
+  opacity: 0.8;
+}
+/* Распорка под кластером. Пауза между словами — просто место, без черты:
+   пробел и так виден */
 .content :deep(.pause-gap) {
   display: inline-block;
   height: 1px;
-  /* Пауза видна и глазом: тонкая черта по низу раздвинутого места */
-  border-bottom: 1px dashed var(--chord-color);
-  opacity: 0.6;
 }
 .caret {
   position: absolute;
@@ -773,15 +1138,7 @@ html.dark .caret-ghost {
 .caret.pause {
   background: var(--chord-color);
 }
-.caret.pause::after {
-  content: 'пауза';
-  position: absolute;
-  top: 100%;
-  left: 2px;
-  font-size: 0.65rem;
-  color: var(--chord-color);
-  white-space: nowrap;
-}
+
 .loupe {
   position: fixed;
   z-index: 40;
@@ -810,5 +1167,98 @@ html.dark .caret-ghost {
 }
 .loupe-caret .caret-ghost {
   margin-bottom: 8px;
+}
+
+/* Телефон: поля уже — колонке текста нужна каждая точка ширины */
+@media (max-width: 760px) {
+  .sheet-host { padding: 1rem 0.75rem 40vh; }
+}
+/* Развёрнутые повторы. Кнопка и подписи — только в редакторе, в песеннике
+   их нет; мелкие и приглушённые, чтобы не спорить с текстом */
+.content :deep(.repeat-toggle) {
+  /* Маркер остаётся маркером (класс repeat-marker — начертание песенника),
+     кнопку выдаёт лёгкая подложка: ширина почти та же, строка не переносится иначе */
+  display: inline;
+  margin: 0;
+  padding: 0 0.1em;
+  /* Размер, цвет и начертание — как у маркера (song-sheet.css), у кнопки
+     браузер подставил бы свои */
+  font-family: inherit;
+  font-size: 0.85em;
+  font-style: normal;
+  /* Кнопка не бывает строчной: с интервалом строки (2.6) подложка была бы
+     во всю высоту строки с аккордами */
+  line-height: 1.3;
+  vertical-align: baseline;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  user-select: none;
+}
+.content :deep(.repeat-toggle:hover) {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+  text-decoration: underline dotted;
+}
+.content :deep(.repeat-toggle.expanded) {
+  opacity: 1;
+  margin-left: 0.15em;
+  padding: 0 0.25em;
+  font-size: 1em;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+.content :deep(.collapse-icon) {
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.12em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.content :deep(.collapse-icon .strike) {
+  stroke: var(--danger);
+  stroke-width: 1.8;
+}
+.content :deep(.repeat-toggle.locked) {
+  color: var(--text-secondary);
+  background: none;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+.content :deep(.pass-label) {
+  display: inline-block;
+  margin-right: 0.3em;
+  padding: 0 0.3em;
+  font: 600 0.6em/1.5 Arial, sans-serif;
+  font-style: normal;
+  vertical-align: middle;
+  color: var(--bg);
+  background: var(--text-secondary);
+  border-radius: 3px;
+  user-select: none;
+}
+/* Перенос на занятую позицию: соседи по кластеру обведены, у каретки — «после C» */
+.content :deep(.drop-neighbor) {
+  outline: 1px dashed var(--chord-color);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.drop-after {
+  position: absolute;
+  top: 100%;
+  left: 4px;
+  margin-top: 2px;
+  padding: 0 4px;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--chord-color);
+  background: var(--bg);
+  border: 1px dashed var(--chord-color);
+  border-radius: 3px;
 }
 </style>
