@@ -1,0 +1,15 @@
+{
+  "name": "chord-editor",
+  "private": true,
+  "description": "Редактор аккордов для сборника — отдельный пакет: зависимости песенника не трогает",
+  "scripts": {
+    "dev": "vite --config vite.config.mjs",
+    "build": "vite build --config vite.config.mjs",
+    "mock-sync": "node apps-script/mock-server.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.0.8",
+    "vite": "6.4.3",
+    "vue": "3.5.41"
+  }
+}

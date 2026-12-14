@@ -59,6 +59,15 @@ npm run songs:lint     # Линтер формата .txt + целостност
                        # (node songs-data/lint.js --staged — только staged)
 npm run songs:convert  # Обратная операция: songs.json → songs-data/songs/*.txt
 npm run songs:chord-candidates  # Кандидаты на «проходящий аккорд» — только вывод, ничего не меняет
+npm run songs:pack     # Все песни одним файлом для редактора аккордов → tmp/songs-bundle.txt (аккорды сняты)
+npm run songs:merge -- файл.txt [--dry-run]  # Аккорды из файла помощника → songs-data/songs/ + линтер
+npm --prefix tools/chord-editor install  # Один раз: у редактора свои зависимости
+npm run chord-editor:dev    # Редактор аккордов на :3100 (tools/chord-editor/)
+npm run chord-editor:build  # → dist/chord-editor/chord-editor.html — один файл для помощника
+npm run chord-editor:publish [-- путь]  # Сборка + копия в клон Pages-репо как index.html (по умолчанию ../songs-chord-editor); git не трогает
+npm run chord-editor:mock-sync  # Мок Google Таблицы на :3102 (ключи admin-key, anna-key, ivan-key)
+npm run songs:sheet-push    # Залить песни в таблицу (CHORD_SYNC_URL, CHORD_SYNC_KEY в окружении)
+npm run songs:sheet-pull    # Сданные из таблицы → tmp/songs-sheet.txt, дальше songs:merge
 node songs-data/verify.js  # Верификация: текст не потерян при переразбивке на строфы
 npm run parse-txt      # LEGACY: tmp/doc.txt → tmp/result.json (scripts/parseTxt.js)
 ```
@@ -99,6 +108,7 @@ npm run test:e2e:headed / test:e2e:ui
 
 ```
 ├── assets/css/main.css       # CSS переменные тем + Tailwind imports
+├── assets/css/song-sheet.css # Вёрстка листа песни: общая у SongDisplay.vue и редактора аккордов
 ├── components/
 │   ├── LoadingText.vue       # Индикатор загрузки с текстом
 │   ├── NavBarBack.vue        # Кнопка «назад» в навбаре
@@ -138,12 +148,17 @@ npm run test:e2e:headed / test:e2e:ui
 │   ├── changelog.js          # История версий: данные и формат даты
 │   ├── chordMarkup.js        # Разметка аккордов: надпись над строкой, в строке, номер прохода
 │   ├── chordLayout.js        # Раскладка надписей аккордов: сдвиги столкнувшихся
+│   ├── chordEditModel.js     # Редактор аккордов: строфа = текст + аккорды по смещению
+│   ├── songsBundle.js        # Бандл песен для редактора и мерж обратно
+│   ├── songFileParts.js      # Файл песни → варианты/части с позициями (зеркало parse.js)
+│   ├── chordEditView.js      # Часть песни → токены листа редактора
+│   ├── chordSuggest.js       # Подсказки ввода: аккорды песни, аккорды тональности
 │   ├── transpose.js          # Транспонирование: разбор аккорда, сдвиг, выбор знаков
 │   ├── devMode.js            # Активация режима разработчика тапами по версии
 │   ├── diagnostics.js        # Строки блока «Состояние хранилища» на /about
 │   ├── popupOffset.js        # Смещение попапа над экранной клавиатурой
 │   ├── recentSongs.js        # История просмотров: нормализация и добавление
-│   ├── repeats.js            # Разбор повторов (реприз) в тексте
+│   ├── repeats.js            # Разбор повторов (реприз) в тексте; repeatStructure — позиции для редактора
 │   ├── search.js             # Поиск (Lunr.js)
 │   ├── share.js              # Ссылки «поделиться»: адрес, подписи, бюджет длины
 │   ├── songsIndex.js         # Карта «номер → песня» и «номер → раздел», названия и метки вариантов
@@ -178,8 +193,12 @@ npm run test:e2e:headed / test:e2e:ui
 │   ├── chord-passes.js       # Проверка пометок прохода в аккордах ({2:Dm})
 │   ├── chord-passing-candidates.js # Прототип: выгрузка кандидатов на проходящий аккорд (только вывод)
 │   ├── convert.js            # songs.json → .txt (обратная операция)
+│   ├── bundle-pack.mjs       # CLI songs:pack (ESM: импортирует lib/songsBundle.js)
+│   ├── bundle-merge.mjs      # CLI songs:merge
 │   └── verify.js             # Проверка сохранности текста при переразбивке
 ├── scripts/parseTxt.js       # LEGACY-парсер (tmp/doc.txt)
+├── tools/chord-editor/       # Редактор аккордов — отдельный npm-пакет (Vue + Vite, сборка в один html)
+│   └── apps-script/          # Синхронизация через Google Таблицу: логика, Code.gs, мок
 ├── public/assets/songs.json  # Собранная база песен (генерируется, кэшируется PWA)
 ├── static/                   # Иконки PWA, favicon
 ├── docs/                     # roadmap.md — план работ; specs/ — спецификация; reference/ — справочники
@@ -955,6 +974,77 @@ E2E-сторожа два, и оба падают без фикса: «стре�
   `C, G`, плюс гейт «заблокирован, пока выключено само упрощение»). Разбор
   правил группировки — unit-тестами `lib/transpose.test.js`
 
+### Редактор аккордов: модель строфы, бандл и мерж
+
+Ручная расстановка аккордов идёт во внешнем инструменте (`tools/chord-editor/`,
+один HTML-файл, в работе): помощник получает бандл всех песен, размечает и
+возвращает файл. Чистые функции — `lib/chordEditModel.js` и
+`lib/songsBundle.js` (нужны и браузеру, и CLI), обёртки — `songs-data/bundle-*.mjs`.
+
+- **Модель — только представление редактора, формат песен не меняется.**
+  Строфа на время правки раскладывается на текст без `{…}` и аккорды со
+  смещением в нём; при записи собирается обратно. `serialize(parse(s)) === s`
+  проверено тестом на всём сборнике — открыть песню значит получить пустой дифф
+- **Несколько аккордов на позиции — каждый в своих скобках**, `{C}{G}`, порядок =
+  время. Пауза — позиция перед пробелом (`слово{C} следующее`), слог — перед
+  буквой. Отрисовку пауз в приложении пока не меняли — см. бэклог `docs/roadmap.md`
+- **Что редактор делит с песенником, а что нет** (решение пользователя после
+  сравнения вариантов): общие — стили листа и разбор повторов, потому что две
+  копии разошлись бы молча; `songs-data/parse.js` и корневые зависимости не
+  тронуты — у редактора свой `tools/chord-editor/package.json`
+- **Позиции повторов — `repeatStructure` в `lib/repeats.js`**, на том же
+  `tokenize`, что и отрисовка: токены получили `start`/`end`, поведение
+  `processRepeats` не менялось. Второго разбора нет — разойтись нечему
+- **Бандл — явные строки `#@song NNNN.txt`, а не склейка файлов**: 72 файла не
+  кончаются переводом строки. Конец файла при мерже берётся у файла в репо
+- **Упаковка снимает аккорды** (старым 581 песне не доверяем) и отказывается
+  работать при незакоммиченных правках в `songs-data/songs/`: мерж сверяет
+  текст помощника с коммитом `base` из шапки
+- **Мерж**: неразмеченная помощником песня не трогается (старые аккорды
+  остаются); при совпавшем тексте аккорды помощника **заменяют** старые
+  целиком; текст правился после упаковки — аккорды переносятся выравниванием
+  (`transferChords`), но **только если слово под аккордом уцелело целиком**:
+  уцелевшей буквы мало — «д» из «детей» совпадёт с «д» в «чадей», и аккорд встал
+  бы на чужой слог. Иначе конфликт, файл не трогается. Записанное сразу
+  проверяет линтер; при конфликтах или ошибках линтера код возврата 1
+- **Лист редактора — та же вёрстка, что у песенника, не похожая.** Стили листа
+  лежат в `assets/css/song-sheet.css`; его подключают `<style scoped src>` и
+  `components/SongDisplay.vue`, и `tools/chord-editor/src/SongSheet.vue`.
+  Правка вёрстки песенника попадает в редактор при следующей сборке. Разбиение
+  файла на части — `lib/songFileParts.js`, зеркало `parseSongFile` с позициями
+  в файле; тест запускает настоящий `parse.js` во временный файл и сверяется с
+  результатом (ненулевой код возврата не валит тест: при битых разделах файл
+  всё равно пишется)
+- **Каждый символ листа — `<span data-src>` со смещением в файле.** Клик по
+  левой половине буквы — позиция перед ней, по правой — после; `snap` уводит
+  позицию из маркера повтора. Пауза в редакторе **раздвигает текст** на ширину
+  своего кластера (`.pause-gap`) — в песеннике так не делается (бэклог)
+- **Нажатие, открывающее всплывашку, отменяет действие по умолчанию**
+  (`preventDefault` на `pointerdown`): иначе браузер после обработчика уводит
+  фокус на страницу, и набранный аккорд не попадает в поле
+- **Черновик — в IndexedDB** (`tools/chord-editor/src/persist.js`): исходный
+  бандл и правленые песни. Сохранение отложено на 300 мс, но при `pagehide` и
+  скрытии вкладки пишется сразу
+- Сборка в один файл — свой плагин в `vite.config.mjs`, а не
+  `vite-plugin-singlefile`. Открытие `file://` в Playwright MCP заблокировано —
+  проверять через статический сервер над `dist/chord-editor/`
+- **Синхронизация через Google Таблицу** (настройка — `tools/chord-editor/SYNC.md`).
+  Логика сервера — `apps-script/sync-core.js`: файл двойного назначения,
+  вставляется в Apps Script как есть и подключается `require` в тестах и в
+  мок-сервере, поэтому в нём нет ни Google API, ни `import`. `Code.gs` — только
+  чтение/запись листов и блокировка. Статусы песни: free → claimed (один
+  помощник) → submitted; сдача несёт `rev` и отклоняется при расхождении, а
+  текст без `{…}` обязан совпасть с таблицей. Ключ исполнителя в ответах не
+  раскрывается — только имя. Коммит первой заливки (`base`) хранится в свойствах
+  скрипта и уходит в шапку бандла `songs:sheet-pull` — мерж по нему переносит
+  аккорды. Клиент — `tools/chord-editor/src/sync.js`, включается ссылкой
+  `?sync=<…/exec>&key=<ключ>`; запросы — POST JSON с `text/plain`, чтобы
+  браузер не слал OPTIONS. **CORS с настоящим Apps Script не проверен** —
+  проверено только на моке
+- `lib/` — ESM без `"type": "module"` в `package.json` (он сломал бы CommonJS в
+  `songs-data/`), поэтому CLI — `.mjs`, а npm-скрипты глушат
+  `MODULE_TYPELESS_PACKAGE_JSON`
+
 ### Прототип: кандидаты на проходящий аккорд (только вывод)
 
 `npm run songs:chord-candidates` (`songs-data/chord-passing-candidates.js`) —
@@ -1123,7 +1213,7 @@ TailwindCSS расширяет цвета из CSS-переменных (`tailwi
 - Глобальные хелперы `setupTestDB()`, `cleanupTestDB()` (`test/setup.js`); моки Nuxt и fetch — в `test/helpers/`
 - Версия БД в тестах берётся из `lib/dbSchema.js` — отдельно в тестах не задаётся
 - Покрытие: `lib/**/*.js`, `composables/**/*.js`, provider v8, отчёты text/json/html
-- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
+- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordSuggest.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
 - Модульные синглтоны сбрасываются в `beforeEach`: `resetSearchIndex()` в тестах поиска, `invalidateSongsCache()` в тестах кэша — иначе состояние течёт между тестами
 
 ### E2E (Playwright)
