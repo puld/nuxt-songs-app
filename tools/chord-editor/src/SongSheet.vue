@@ -107,10 +107,9 @@
 
     <div v-if="caret" class="caret" :class="caret.kind" :style="caretStyle">
     </div>
-    <!-- Старая позиция переносимого аккорда — бледная палочка и фантом
-         надписи над ней (слой поверх листа: распорка там уже схлопнулась) -->
+    <!-- Старая позиция переносимого аккорда — бледная палочка (сам аккорд там
+         остаётся фантомом до отпускания) -->
     <div v-if="origin" class="caret origin" :style="originStyle"></div>
-    <div v-if="origin && hand" class="origin-chord" :style="originChordStyle">{{ hand.text }}</div>
     <!-- Аккорд «в руке»: увеличенная копия поверх фантома (сам аккорд в листе
          полупрозрачный и раскладку не меняет) -->
     <div v-if="hand" class="hand-chord with-arrows" :style="handStyle">{{ hand.text }}</div>
@@ -208,11 +207,13 @@ function toggleRepeat(id) {
 }
 
 /**
- * Живой предпросмотр переноса: пока аккорд тащат, лист рисуется так, будто
- * он уже стоит на новом месте (слово раздвигается сразу). В файл ничего не
- * пишется до отпускания; Esc возвращает лист как был.
+ * Живой предпросмотр переноса: на новом месте рисуется фантом-копия аккорда
+ * (слово под ним раздвигается сразу), а сам аккорд остаётся в своём кластере
+ * фантомом — вместе с распоркой, поэтому текст на старом месте не дёргается.
+ * В файл ничего не пишется до отпускания; тогда выполняется настоящий перенос.
+ * Esc возвращает лист как был.
  */
-const preview = ref(null) // { model, id } — id перенесённого аккорда в model
+const preview = ref(null) // { model, id } — id фантома-копии в model
 const viewModel = computed(() => preview.value?.model || model.value)
 
 const partViews = computed(() => {
@@ -238,12 +239,13 @@ const hasGap = (t) => t.chords.filter((c) => !c.inline).length > 1
 
 /** В копии прохода префикс «2:» не нужен — проход ясен из копии (`bare`). */
 const chordLabel = (c, bare = false) => (c.passes && !bare ? `${c.passes}:${c.text}` : c.text)
-/** Аккорд «в руке» в показываемой модели: в предпросмотре — перенесённый. */
+/** Аккорд «в руке» в показываемой модели: в предпросмотре — копия на новом месте. */
 const handId = computed(() => (preview.value ? preview.value.id : drag.value?.id))
 const chordClass = (c) => ({
   // Фантом — сразу при нажатии: аккорд остаётся в раскладке полупрозрачным,
-  // а поверх висит его увеличенная копия (hand)
-  phantom: Boolean(drag.value) && handId.value === c.id,
+  // поверх висит его увеличенная копия (hand). В предпросмотре фантомов два:
+  // сам аккорд на старом месте и копия на новом
+  phantom: Boolean(drag.value) && (c.id === drag.value.id || c.id === preview.value?.id),
   selected: popup.value?.chord?.id === c.id,
 })
 
@@ -254,13 +256,6 @@ const handStyle = computed(() => hand.value && {
   left: `${hand.value.left}px`,
   top: `${hand.value.top}px`,
   fontSize: hand.value.font,
-})
-const originChordStyle = computed(() => {
-  if (!origin.value || !hand.value) return null
-  const label = origin.value.label
-  return label
-    ? { left: `${label.x}px`, top: `${label.y}px`, fontSize: hand.value.font, transform: 'none' }
-    : { left: `${origin.value.x}px`, top: `${origin.value.y}px`, fontSize: hand.value.font }
 })
 const originStyle = computed(() => origin.value && {
   left: `${origin.value.x - 1}px`,
@@ -343,17 +338,6 @@ function afterLayout() {
     const fromEl = sheet.value.querySelector(`[data-part="${d.origin.part}"]`)
     const moved = d.target.at !== d.origin.at || (d.target.copy || '') !== d.origin.copy
     origin.value = moved && fromEl ? caretPoint(fromEl, d.origin.at, d.origin.copy) : null
-    // Фантом надписи на старом месте — следом за оставшимися там аккордами
-    // кластера (переносимый стоял после них), иначе — над палочкой
-    if (origin.value) {
-      const sel = `[data-at="${d.origin.at}"]${d.origin.copy ? `[data-copy="${d.origin.copy}"]` : ':not([data-copy])'}`
-      const rest = [...fromEl.querySelectorAll(sel)].filter((el) => !el.classList.contains('phantom'))
-      if (rest.length) {
-        const h = host.value.getBoundingClientRect()
-        const last = rest[rest.length - 1].getBoundingClientRect()
-        origin.value.label = { x: last.right + CHORD_GAP - h.left + host.value.scrollLeft, y: last.top - h.top + host.value.scrollTop }
-      }
-    }
     if (d.touch && d.last) {
       loupePart = -1 // клон строфы устарел: текст в предпросмотре сдвинулся
       updateLoupe(d.last.x, d.last.y)
@@ -630,7 +614,10 @@ function onGestureMove(e) {
       d.target = hit
       d.changedAt = { x: e.clientX, y: e.clientY }
       caret.value = hit
-      preview.value = moveToTarget(d, hit) // раскладка → afterLayout поправит палочки и копию
+      const next = previewAt(d, hit)
+      // Лист не перерисуется (предпросмотра не было и нет) — сдвигу текста неоткуда взяться
+      if (!next && !preview.value) d.before = null
+      preview.value = next // раскладка → afterLayout поправит палочки и копию
     } else if (d.touch) {
       updateLoupe(e.clientX, e.clientY)
     }
@@ -688,6 +675,21 @@ function acceptTarget(d, hit) {
   if (!d.target) return true
   if (key(hit) === key(d.target)) return false
   return Math.hypot(d.last.x - d.changedAt.x, d.last.y - d.changedAt.y) >= PREVIEW_HYSTERESIS
+}
+
+/**
+ * Модель предпросмотра: исходная плюс копия аккорда на новом месте — с той же
+ * пометкой прохода, что получит аккорд после переноса (moveToTarget). На
+ * прежнем месте копии нет — там остаётся фантомом сам аккорд.
+ */
+function previewAt(d, target) {
+  const m = model.value
+  const chord = m.chords.find((c) => c.id === d.id)
+  const same = target.at === d.origin.at && (target.copy || '') === d.origin.copy
+  if (!chord || same) return null
+  const moved = moveToTarget(d, target)
+  const passes = moved.model.chords.find((c) => c.id === moved.id)?.passes ?? (target.pass ? String(target.pass) : null)
+  return insertChord(m, target.at, { text: chord.text, inline: chord.inline, passes })
 }
 
 /** Повтор копии: ключ без номера прохода в конце («…79:2/» → «…79»). */
@@ -1032,19 +1034,6 @@ html.dark .hand-chord,
 html.dark .caret-ghost {
   background: color-mix(in srgb, var(--bg) 80%, white);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg) 80%, white), 0 8px 14px -2px rgb(255 255 255 / 0.18), 0 0 0 5px rgb(255 255 255 / 0.1);
-}
-/* Фантом на старой позиции: надпись над палочкой, как стояла */
-.origin-chord {
-  position: absolute;
-  z-index: 14;
-  pointer-events: none;
-  transform: translateY(calc(-100% - 0.35rem));
-  font-style: italic;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--chord-color);
-  opacity: 0.35;
 }
 /* Старая позиция переносимого аккорда */
 .caret.origin {
