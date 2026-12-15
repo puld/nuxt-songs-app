@@ -15,6 +15,7 @@
 import { reactive, computed } from 'vue'
 import { parseBundle, serializeBundle, hasChordMarkup } from '../../../lib/songsBundle.js'
 import { loadDraft, saveDraft, clearDraft, FILE_DRAFT } from './persist.js'
+import { staleReason, staleDraftNotice } from './draftNotice.js'
 import { syncCall } from './sync.js'
 
 const TITLE_RE = /^#(\d+)\s+(.*)$/
@@ -30,7 +31,8 @@ export const state = reactive({
   songs: [],
   currentName: null,
   error: '',
-  notice: '',
+  /** Сообщение над листом: { kind: 'success' | 'warning', text } или null. */
+  notice: null,
   /** name → { undo: string[], redo: string[] } */
   history: {},
   savedAt: null,
@@ -254,13 +256,19 @@ export async function startSync(config) {
     state.currentName = state.songs.find((s) => s.mine && s.status === 'claimed')?.name ?? state.songs[0]?.name ?? null
 
     const draft = await loadDraft(draftKey()).catch(() => null)
-    let stale = 0
+    const stale = []
     for (const [name, edit] of Object.entries(draft?.edits || {})) {
       const song = state.songs.find((s) => s.name === name)
-      if (song && canEdit(song) && edit.rev === song.rev) setText(song, edit.text)
-      else stale++
+      const reason = staleReason(song, edit)
+      if (!reason) setText(song, edit.text)
+      else stale.push({ name, song, reason })
     }
-    if (stale) state.notice = `Черновик ${stale} песен не подходит к таблице (их изменили или освободили) — он не применён`
+    if (stale.length) {
+      state.notice = { kind: 'warning', text: staleDraftNotice(stale) }
+      // Неподставленное из черновика убрать: иначе то же предупреждение
+      // повторялось бы при каждом открытии, а подставить его уже некуда
+      scheduleSave()
+    }
   })
   clearInterval(refreshTimer)
   refreshTimer = setInterval(refreshStatuses, REFRESH_MS)
@@ -309,7 +317,7 @@ export async function submitSong(name) {
     song.original = song.text
     applyRemote(song, data.song)
     delete state.history[name]
-    state.notice = `Песня ${song.number} сдана`
+    state.notice = { kind: 'success', text: `Песня ${song.number} сдана` }
     scheduleSave()
   })
 }

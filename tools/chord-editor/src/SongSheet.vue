@@ -147,7 +147,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { parseChordText, serialize, insertChord, updateChord, removeChord, moveChord, normalizePasses, splitPass } from '../../../lib/chordEditModel.js'
 import { songFileParts } from '../../../lib/songFileParts.js'
 import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEditView.js'
-import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag } from '../../../lib/chordEditGesture.js'
+import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, popupPlacement, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
 import ChordPopup from './ChordPopup.vue'
@@ -309,6 +309,9 @@ function afterLayout() {
   if (!d) {
     hand.value = null
     origin.value = null
+    // Текст под открытой всплывашкой сдвинулся (вставили аккорд — раздвинулось
+    // слово): палочка и окно идут за своей позицией
+    if (popup.value) placePopup()
     return
   }
   const copy = preview.value ? d.target?.copy || '' : d.copy
@@ -497,7 +500,7 @@ function onHover(e) {
 }
 
 function onLeave() {
-  if (!drag.value && !placing.value) caret.value = null
+  if (!drag.value && !placing.value && !popup.value) caret.value = null
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +572,13 @@ function onPointerDown(e) {
     const track = startDrag({ x: e.clientX, y: e.clientY }, originPoint && trackPoint(fromPart, origin.at, origin.copy), originKey)
     drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin, track }
     listen(true)
+    // Палец закрывает аккорд — лупа сразу, ещё до сдвига: видно, что схвачено
+    // и где оно стоит
+    if (isTouch && originPoint) {
+      const view = partViews.value[origin.part]?.view
+      caret.value = { ...origin, kind: view ? view.kind(origin.at) : 'syllable', ...originPoint }
+      updateLoupe(e.clientX, e.clientY)
+    }
     return
   }
   const hit = hitTest(e.clientX, e.clientY)
@@ -649,7 +659,7 @@ function onGestureEnd() {
   if (touch) {
     const hit = hitTest(touch.x0, touch.y0)
     endGesture()
-    if (hit) openPopup({ mode: 'insert', at: hit.at, pass: hit.pass, point: hit, touch: true })
+    if (hit) openPopup({ mode: 'insert', at: hit.at, pass: hit.pass, anchor: hit, touch: true })
     return
   }
   const d = drag.value
@@ -657,7 +667,7 @@ function onGestureEnd() {
   const target = d ? d.target : caret.value
   endGesture()
   if (place) {
-    if (target) openPopup({ mode: 'insert', at: target.at, pass: target.pass, point: target, touch: place.pointerType === 'touch' })
+    if (target) openPopup({ mode: 'insert', at: target.at, pass: target.pass, anchor: target, touch: place.pointerType === 'touch' })
     return
   }
   if (!d) return
@@ -669,8 +679,8 @@ function onGestureEnd() {
   const chord = model.value.chords.find((c) => c.id === d.id)
   const el = sheet.value.querySelector(`[data-chord="${d.id}"]${d.copy ? `[data-copy="${d.copy}"]` : ''}`)
   if (chord && el) {
-    const r = el.getBoundingClientRect()
-    openPopup({ mode: 'edit', chord, inCopy: Boolean(d.copy), pass: d.pass, count: d.count, point: { clientX: r.left, clientBottom: r.bottom }, touch: d.touch })
+    const anchor = { part: Number(el.closest('[data-part]')?.dataset.part ?? d.origin.part), at: chord.at, copy: d.copy }
+    openPopup({ mode: 'edit', chord, inCopy: Boolean(d.copy), pass: d.pass, count: d.count, anchor, touch: d.touch })
   }
 }
 
@@ -864,12 +874,16 @@ function onOutsidePointer(e) {
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   document.addEventListener('pointerdown', onOutsidePointer, true)
+  document.addEventListener('scroll', onViewportChange, true)
+  window.addEventListener('resize', onViewportChange)
   host.value.addEventListener('touchmove', onTouchMove, { passive: false })
   host.value.addEventListener('contextmenu', onContextMenu)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   document.removeEventListener('pointerdown', onOutsidePointer, true)
+  document.removeEventListener('scroll', onViewportChange, true)
+  window.removeEventListener('resize', onViewportChange)
   listen(false)
   if (touch) clearTimeout(touch.timer)
 })
@@ -886,8 +900,7 @@ let popupKey = 0
  * вставленного он берётся из его места в новом списке, а не из insertChord.
  * `group` склеивает правки одной всплывашки в один шаг «Отменить».
  */
-function openPopup({ mode, at, chord = null, after, pass = null, count = null, inCopy = false, point, touch = false }) {
-  const width = Math.min(544, window.innerWidth - 16)
+function openPopup({ mode, at, chord = null, after, pass = null, count = null, inCopy = false, anchor, touch = false }) {
   popup.value = {
     key: ++popupKey,
     group: `popup-${Date.now()}-${popupKey}`,
@@ -904,9 +917,76 @@ function openPopup({ mode, at, chord = null, after, pass = null, count = null, i
     // Общий аккорд, открытый в копии: первая правка отделит этот проход
     split: Boolean(mode === 'edit' && chord && !chord.passes && pass && count >= 2) && { pass, count },
     note: passNote({ mode, chord, pass, inCopy }),
-    x: Math.max(8, Math.min(point.clientX - 24, window.innerWidth - width - 8)),
-    y: Math.min(point.clientBottom + 8, window.innerHeight - 380),
+    // Место в тексте, для которого открыто окно: на нём палочка, строку окно не закрывает
+    anchor: { part: anchor.part, at: anchor.at ?? at, copy: anchor.copy || '' },
+    // До замера окно за краем экрана: его высоту знаем только после показа
+    x: -10000,
+    y: 0,
   }
+  nextTick(() => placePopup({ scroll: true }))
+}
+
+/** Ближайший прокручиваемый предок листа — или сама страница. */
+function scrollerOf(el) {
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p
+  }
+  return document.scrollingElement || document.documentElement
+}
+
+/**
+ * Палочка на месте окна аккорда и само окно — под строкой или над ней, но не
+ * поверх (`popupPlacement`). Зона строки — от строки аккордов над ней до низа
+ * букв. `scroll` — можно прокрутить текст, чтобы окно встало под строкой; без
+ * него окно только следует за строкой (прокрутка, перераскладка).
+ */
+function placePopup({ scroll = false } = {}) {
+  const p = popup.value
+  const partEl = p && sheet.value?.querySelector(`[data-part="${p.anchor.part}"]`)
+  const point = partEl && caretPoint(partEl, p.anchor.at, p.anchor.copy)
+  const el = host.value?.querySelector('.popup')
+  if (!point || !el) return
+  const view = partViews.value[p.anchor.part]?.view
+  caret.value = { ...p.anchor, kind: view ? view.kind(p.anchor.at) : 'syllable', ...point }
+
+  // Межстрочный интервал: строка аккордов — верхняя часть строки, над буквами
+  const content = partEl.querySelector('.content')
+  const line = content ? parseFloat(getComputedStyle(content).lineHeight) : NaN
+  const pitch = Number.isFinite(line) ? line : point.height * 2.6
+  const charTop = point.clientBottom - point.height
+  const zoneTop = charTop - Math.max(0, (pitch - point.height) / 2) - 6
+  const zoneBottom = point.clientBottom + 2
+
+  const scroller = scrollerOf(host.value)
+  const page = scroller === document.scrollingElement || scroller === document.documentElement
+  const sr = page ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect()
+  // Липкая шапка над листом закрывает верх области
+  let viewTop = sr.top
+  if (!page) {
+    for (const child of scroller.children) {
+      if (getComputedStyle(child).position === 'sticky') viewTop = Math.max(viewTop, child.getBoundingClientRect().bottom)
+    }
+  }
+  const viewBottom = Math.min(sr.bottom, window.visualViewport?.height ?? window.innerHeight)
+  const at = popupPlacement({
+    zoneTop,
+    zoneBottom,
+    height: el.offsetHeight,
+    viewTop,
+    viewBottom,
+    scrollDown: scroll ? scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop : 0,
+    scrollUp: scroll ? scroller.scrollTop : 0,
+  })
+  if (at.scroll) scroller.scrollTop += at.scroll
+  const width = el.offsetWidth
+  const x = Math.max(8, Math.min(point.clientX - 24, window.innerWidth - width - 8))
+  if (x !== p.x || at.y !== p.y) popup.value = { ...p, x, y: at.y }
+}
+
+/** Прокрутка и смена размера окна — всплывашка идёт за своей строкой. */
+function onViewportChange() {
+  if (popup.value) placePopup()
 }
 
 /** Подпись во всплывашке: к какому проходу относится аккорд. */
@@ -1002,7 +1082,7 @@ function onRemove() {
 function onAddAfter() {
   const p = popup.value
   if (p?.id == null) return
-  openPopup({ mode: 'insert', at: p.chord.at, after: p.chord.id, pass: p.pass, point: { clientX: p.x + 24, clientBottom: p.y - 8 }, touch: p.touch })
+  openPopup({ mode: 'insert', at: p.chord.at, after: p.chord.id, pass: p.pass, anchor: p.anchor, touch: p.touch })
 }
 </script>
 

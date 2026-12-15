@@ -11,12 +11,13 @@
  *   «Повторы»: повтор на всю строку, внутри строки, многострочный
  *   «Проходы»: /{2:Dm}Раз два три /2р.
  *   «Пустая»: без аккордов
+ *   «Длинная»: 12 куплетов «рядNNа первая {X}строчка» — длиннее экрана
  */
 import { test, expect } from '@playwright/test'
 import {
   openEditor, openSong, charBox, leftHalf, rightHalf, above, chord, center, click,
   mouseDrag, finger, popup, chordInput, insertAt, songText, originalSong,
-  pixelsToMove, oldPlaceShown, linePitch,
+  pixelsToMove, oldPlaceShown, linePitch, scrollLineTo, lineBox, caretOnSheet, overlaps,
 } from './lib/user.js'
 
 const undo = (page) => page.getByRole('button', { name: /Отменить/ })
@@ -363,6 +364,19 @@ test.describe('перенос пальцем', () => {
     })
   }
 
+  test('лупа — сразу при касании аккорда, без сдвига; отпустил — открылось окно, лупы нет', async ({ page }) => {
+    const f = finger(page)
+    const grab = await center(chord(page, 'G'))
+    await f.down(grab)
+    await expect(page.locator('.loupe:visible')).toHaveCount(1)
+    await page.waitForTimeout(400) // просто держим
+    await expect(page.locator('.loupe:visible')).toHaveCount(1)
+    await f.up(grab)
+    await expect(page.locator('.loupe:visible')).toHaveCount(0)
+    await expect(popup(page)).toBeVisible()
+    expect(await songText(page)).toBe(originalSong())
+  })
+
   test('пока тащишь пальцем, видна лупа; отпустил — лупы нет', async ({ page }) => {
     const f = finger(page)
     const grab = await center(chord(page, 'G'))
@@ -476,3 +490,80 @@ test.describe('повторы по проходам', () => {
     expect(await count(page, 'вторая строка')).toBe(3)
   })
 })
+
+// ---------------------------------------------------------------------------
+// Окно аккорда открыто для места в тексте: там палочка, а строку с её
+// аккордами окно не закрывает — где бы на экране строка ни была
+const SCREENS = [
+  { name: 'телефон', viewport: { width: 390, height: 760 }, touch: true },
+  { name: 'ноутбук', viewport: { width: 1280, height: 900 }, touch: false },
+]
+const SPOTS = [
+  { name: 'вверху', frac: 0.2, line: 'ряд03а' },
+  { name: 'в середине', frac: 0.5, line: 'ряд06а' },
+  { name: 'внизу', frac: 0.85, line: 'ряд09а' },
+  { name: 'в конце песни', frac: 0.85, line: 'ряд12а' },
+]
+const LINE_CHORD = { ряд03а: 'E', ряд06а: 'A', ряд09а: 'Dm', ряд12а: 'Gm' }
+
+for (const screen of SCREENS) {
+  test.describe(`окно аккорда не закрывает строку — ${screen.name}`, () => {
+    test.use({ viewport: screen.viewport })
+    test.beforeEach(async ({ page }) => openSong(page, 'Длинная'))
+
+    const press = (page, p) => (screen.touch ? finger(page).tap(p) : click(page, p))
+
+    /** Палочка на месте, строка и её аккорд видны: не под окном и не под шапкой. */
+    async function expectPlaceVisible(page, needle, chordName, text = `${needle} первая строчка куплета`) {
+      await expect(popup(page)).toBeVisible()
+      await page.waitForTimeout(80)
+      const box = await popup(page).boundingBox()
+      // Строка целиком: «рядNNа первая строчка куплета»
+      const line = await lineBox(page, text)
+      const label = await chord(page, chordName).boundingBox()
+      const header = await page.locator('main header').boundingBox()
+      const view = page.viewportSize()
+      expect(overlaps(box, line), 'окно закрывает строку').toBe(false)
+      expect(overlaps(box, label), 'окно закрывает аккорд строки').toBe(false)
+      expect(line.y, 'строка под шапкой').toBeGreaterThanOrEqual(header.y + header.height)
+      expect(label.y, 'аккорд под шапкой').toBeGreaterThanOrEqual(header.y + header.height)
+      expect(line.y + line.height, 'строка за нижним краем').toBeLessThanOrEqual(view.height)
+      const caret = await caretOnSheet(page)
+      expect(caret, 'нет палочки места').not.toBeNull()
+      expect(overlaps(box, caret), 'окно закрывает палочку').toBe(false)
+      expect(caret.x).toBeGreaterThanOrEqual(line.x - 2)
+      expect(caret.x).toBeLessThanOrEqual(line.x + line.width + 2)
+      expect(overlaps(caret, line), 'палочка не на строке').toBe(true)
+    }
+
+    for (const spot of SPOTS) {
+      test(`новый аккорд, строка ${spot.name}`, async ({ page }) => {
+        await scrollLineTo(page, spot.line, spot.frac)
+        await press(page, leftHalf(await charBox(page, spot.line, 1)))
+        await expectPlaceVisible(page, spot.line, LINE_CHORD[spot.line])
+      })
+
+      test(`правка аккорда, строка ${spot.name}`, async ({ page }) => {
+        await scrollLineTo(page, spot.line, spot.frac)
+        await press(page, await center(chord(page, LINE_CHORD[spot.line])))
+        await expectPlaceVisible(page, spot.line, LINE_CHORD[spot.line])
+        // Палочка — у самого аккорда: перед «строчка»
+        const caret = await caretOnSheet(page)
+        const word = await charBox(page, `${spot.line} первая строчка`, `${spot.line} первая `.length)
+        expect(Math.abs(caret.x - word.x)).toBeLessThanOrEqual(3)
+      })
+    }
+
+    test('набранный аккорд раздвинул текст — палочка и окно идут за местом', async ({ page }) => {
+      await scrollLineTo(page, 'ряд06а', 0.5)
+      // Второй аккорд в тот же кластер: под кластером слово раздвигается
+      await press(page, await center(chord(page, 'A')))
+      await page.getByRole('button', { name: /ещё после/ }).click()
+      await page.keyboard.type('E7')
+      if (screen.touch) await chordInput(page).fill('E7')
+      // Раздвинутое слово на узком экране переносит хвост строки — сверяем начало
+      await expectPlaceVisible(page, 'ряд06а', 'A', 'ряд06а первая строчка')
+      expect(await songText(page, '0005.txt')).toContain('{A}{E7}строчка')
+    })
+  })
+}

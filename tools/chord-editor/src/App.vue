@@ -67,7 +67,7 @@
 
     <main class="main">
       <div v-if="state.error" class="error">{{ state.error }}</div>
-      <div v-if="state.notice" class="notice" @click="state.notice = ''">{{ state.notice }} <span class="close">×</span></div>
+      <div v-if="state.notice" class="notice" :class="state.notice.kind" role="status" @click="state.notice = null">{{ state.notice.text }} <span class="close" aria-label="Закрыть">×</span></div>
 
       <template v-if="currentSong">
         <header class="toolbar">
@@ -417,7 +417,10 @@ html.dark { color-scheme: dark; }
 .empty { max-width: 32rem; margin: 20vh auto; text-align: center; color: var(--text-secondary); line-height: 1.6; }
 /* Плашки — смесь цвета с фоном: читаются и в светлой, и в тёмной теме */
 .error { margin: 1rem; padding: 0.75rem; background: color-mix(in srgb, #dc2626 15%, var(--bg)); color: color-mix(in srgb, #dc2626 70%, var(--text)); border-radius: 0.375rem; }
-.notice { margin: 1rem; padding: 0.75rem; background: color-mix(in srgb, #16a34a 15%, var(--bg)); color: color-mix(in srgb, #16a34a 70%, var(--text)); border-radius: 0.375rem; cursor: pointer; }
+.notice { margin: 1rem; padding: 0.75rem; border-radius: 0.375rem; cursor: pointer; }
+/* Зелёное — только успех («сдана»); о потерянных правках — жёлтым предупреждением */
+.notice.success { background: color-mix(in srgb, #16a34a 15%, var(--bg)); color: color-mix(in srgb, #16a34a 70%, var(--text)); }
+.notice.warning { background: color-mix(in srgb, #d97706 16%, var(--bg)); color: color-mix(in srgb, #b45309 55%, var(--text)); border: 1px solid color-mix(in srgb, #d97706 45%, var(--bg)); }
 .notice .close { float: right; }
 
 /* ---------------- Телефон ----------------

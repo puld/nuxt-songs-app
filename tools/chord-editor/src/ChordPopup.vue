@@ -123,7 +123,7 @@ function onKey(e) {
 onMounted(async () => {
   if (!props.autofocus) return
   await nextTick()
-  input.value?.focus()
+  input.value?.focus({ preventScroll: true })
   input.value?.select()
 })
 </script>

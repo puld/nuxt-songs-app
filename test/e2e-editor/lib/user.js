@@ -209,3 +209,36 @@ export async function linePitch(page, upper, lower) {
   const b = await charBox(page, lower)
   return b.y - a.y
 }
+
+/** Прокрутить лист так, чтобы строка с `needle` встала на долю `frac` высоты окна (насколько позволит прокрутка). */
+export async function scrollLineTo(page, needle, frac) {
+  const b = await charBox(page, needle)
+  await page.evaluate(([y]) => {
+    const main = document.querySelector('main')
+    main.scrollTop += y
+  }, [b.y - frac * page.viewportSize().height])
+  await page.waitForTimeout(50)
+}
+
+/** Прямоугольник строки экрана с фрагментом `needle`: от первой до последней буквы. */
+export async function lineBox(page, needle) {
+  const first = await charBox(page, needle, 0)
+  const last = await charBox(page, needle, needle.length - 1)
+  return { x: first.x, y: Math.min(first.y, last.y), width: last.x + last.width - first.x, height: Math.max(first.height, last.height) }
+}
+
+/** Палочка места аккорда: тонкая сплошная вертикальная черта на листе (не пунктир старой позиции). */
+export function caretOnSheet(page) {
+  return page.evaluate(() => {
+    for (const el of document.querySelectorAll('main *')) {
+      const s = getComputedStyle(el)
+      if (s.position !== 'absolute' || s.visibility === 'hidden' || s.borderLeftStyle === 'dashed') continue
+      const r = el.getBoundingClientRect()
+      if (r.width > 0 && r.width <= 3 && r.height > 10) return { x: r.x, y: r.y, width: r.width, height: r.height }
+    }
+    return null
+  })
+}
+
+/** Пересекаются ли прямоугольники. */
+export const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
