@@ -405,7 +405,9 @@ html.dark { color-scheme: dark; }
 .toolbar button:disabled { opacity: 0.4; cursor: default; }
 .toolbar .primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 .status { font-size: 0.8rem; color: var(--text-secondary); }
-.saved { font-size: 0.75rem; color: var(--text-secondary); min-width: 11rem; }
+/* Высота строки держится и пустой: на телефоне статус — отдельный ряд шапки,
+   и его появление после первой правки сдвигало весь лист */
+.saved { font-size: 0.75rem; line-height: 1.2; min-height: 1.2em; color: var(--text-secondary); min-width: 11rem; }
 .readonly-banner {
   margin: 0.75rem 1rem 0;
   padding: 0.5rem 0.75rem;

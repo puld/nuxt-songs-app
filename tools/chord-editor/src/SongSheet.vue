@@ -147,7 +147,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { parseChordText, serialize, insertChord, updateChord, removeChord, moveChord, normalizePasses, splitPass } from '../../../lib/chordEditModel.js'
 import { songFileParts } from '../../../lib/songFileParts.js'
 import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEditView.js'
-import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, popupPlacement, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag } from '../../../lib/chordEditGesture.js'
+import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, popupPlacement, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag, shiftDrag } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
 import ChordPopup from './ChordPopup.vue'
@@ -404,7 +404,7 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs')) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe')) return null
   // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
   // высоте которой клик: колонка шириной по самой длинной строке, и клик
   // «в конец строки» правее неё иначе пропадал бы
@@ -528,8 +528,27 @@ function chordBoxes() {
   })
 }
 
+/**
+ * Элемент, на котором началось касание. touchmove идут ему, даже когда
+ * перерисовка убрала его из документа (предпросмотр переноса влево вставляет
+ * копию перед аккордом, и Vue пересоздаёт надпись): до листа такие события не
+ * всплывают, прокрутку некому отменить — браузер забирал жест себе, и перенос
+ * обрывался. Поэтому гасим прокрутку и на нём самом.
+ */
+let touchTarget = null
+function holdTouchTarget(el) {
+  releaseTouchTarget()
+  touchTarget = el
+  el?.addEventListener('touchmove', onTouchMove, { passive: false })
+}
+function releaseTouchTarget() {
+  touchTarget?.removeEventListener('touchmove', onTouchMove)
+  touchTarget = null
+}
+
 function onPointerDown(e) {
   if (e.button !== 0 || props.readonly) return
+  if (e.pointerType === 'touch') holdTouchTarget(e.target)
   if (popup.value) {
     closePopup()
     return
@@ -570,7 +589,8 @@ function onPointerDown(e) {
     // Исходная позиция — уже принятая: ключ как у hitTest (part|copy|at)
     const originKey = origin.at != null ? `${origin.part}|${origin.copy}|${origin.at}` : null
     const track = startDrag({ x: e.clientX, y: e.clientY }, originPoint && trackPoint(fromPart, origin.at, origin.copy), originKey)
-    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin, track }
+    const sr = sheet.value.getBoundingClientRect()
+    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin, track, sheetAt: { x: sr.left, y: sr.top } }
     listen(true)
     // Палец закрывает аккорд — лупа сразу, ещё до сдвига: видно, что схвачено
     // и где оно стоит
@@ -624,8 +644,15 @@ function onGestureMove(e) {
   const d = drag.value
   if (d) {
     if (!d.active && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < DRAG_THRESHOLD) return
+    // Поехал: в лупе карточкой становится копия у палочки — клон строфы
+    // пересобирается, схваченный аккорд в нём уже фантом
+    if (!d.active) loupePart = -1
     d.active = true
     const pointer = { x: e.clientX, y: e.clientY }
+    // Лист съехал (выросла шапка, прокрутка) — поправка захвата едет с ним
+    const sr = sheet.value.getBoundingClientRect()
+    d.track = shiftDrag(d.track, sr.left - d.sheetAt.x, sr.top - d.sheetAt.y)
+    d.sheetAt = { x: sr.left, y: sr.top }
     d.last = pointer
     // Указатель с поправками захвата и перерисовки (lib/chordEditGesture.js:
     // startDrag / dragPoint / reflowDrag) и порогом против дрожания (acceptDrag)
@@ -754,6 +781,7 @@ function onGestureCancel() {
 
 function endGesture() {
   listen(false)
+  releaseTouchTarget()
   preview.value = null
   hand.value = null
   origin.value = null
@@ -821,6 +849,14 @@ function updateLoupe(fingerX, fingerY) {
     // parent — самый внешний предок, sheetCopy — сам лист (song-sheet)
     const clone = partEl.cloneNode(true)
     clone.style.margin = '0'
+    // Схваченный, но ещё не сдвинутый аккорд — в лупе приподнятой карточкой,
+    // как при переносе: видно, что он взят. Поехал — карточкой становится
+    // копия у палочки, а сам он в клоне фантом
+    const d = drag.value
+    if (d && !d.active) {
+      const sel = `[data-chord="${d.id}"]${d.copy ? `[data-copy="${d.copy}"]` : ':not([data-copy])'}`
+      clone.querySelector(sel)?.classList.add('lifted')
+    }
     sheetCopy.appendChild(clone)
     inner.appendChild(parent)
     // Замер — без увеличения; лупа скрыта visibility, а не display, поэтому
@@ -1110,12 +1146,34 @@ function onAddAfter() {
   cursor: grab;
   pointer-events: auto;
 }
-.content :deep(.chord-label:hover),
-.content :deep(.chord:hover),
-.content :deep(.selected) {
-  outline: 1px solid var(--chord-color);
-  outline-offset: 1px;
-  border-radius: 2px;
+/* Выделение аккорда — одно на весь редактор: «приподнятая» карточка, как у
+   аккорда в руке (цвет фона, тень, чуть крупнее и выше). Под курсором, у
+   открытого в окне правки, у схваченного пальцем в лупе. Рамки нет. Подъём и
+   увеличение — свойства scale/translate: transform надписи занят раскладкой */
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover),
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover),
+.content :deep(.selected),
+.loupe :deep(.lifted) {
+  z-index: 3;
+  background: var(--bg);
+  border-radius: 4px;
+  box-shadow: 0 0 0 4px var(--bg), 0 6px 14px 2px rgb(0 0 0 / 0.25), 0 2px 6px 3px rgb(0 0 0 / 0.12);
+  scale: 1.12;
+  translate: 0 -3px;
+}
+html.dark .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover),
+html.dark .sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover),
+html.dark .content :deep(.selected),
+html.dark .loupe :deep(.lifted) {
+  background: color-mix(in srgb, var(--bg) 80%, white);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--bg) 80%, white), 0 8px 14px -2px rgb(255 255 255 / 0.18), 0 0 0 5px rgb(255 255 255 / 0.1);
+}
+/* Раскладка надписей меряется без подъёма и увеличения — иначе выделенный
+   аккорд раздвигал бы соседей */
+.measuring :deep(.chord-label),
+.measuring :deep(.chord) {
+  scale: none !important;
+  translate: none !important;
 }
 /* Фантом: схваченный аккорд остаётся в раскладке на своём (в предпросмотре —
    на новом) месте полупрозрачным. Размер у него прежний — текст не дёргается */
@@ -1160,20 +1218,25 @@ html.dark .caret-ghost {
 .sheet-host.drag-active .content :deep(.chord) {
   cursor: grabbing;
 }
-/* Стрелки ‹ › по бокам — подсказка «можно перетащить», всегда в одном месте:
-   у аккорда под курсором; у схваченного, пока он не поехал; дальше — у копии,
+/* Стрелки ‹ › по бокам — подсказка «можно перетащить», часть того же
+   выделения: у аккорда под курсором и открытого в окне правки; у схваченного,
+   пока он не поехал; дальше — у копии,
    которая едет за курсором (мышь — у каретки, палец — в лупе: каретку на
    странице закрывает палец). Бледный оригинал и клон в лупе — без стрелок.
    Псевдоэлементы вне потока — раскладку надписей и текст не двигают */
 .content :deep(.chord) {
   position: relative;
 }
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::before,
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::before,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover)::before,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover)::before,
+.content :deep(.selected)::before,
+.loupe :deep(.lifted)::before,
 .hand-chord::before,
 .caret-ghost.with-arrows::before,
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::after,
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::after,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover)::after,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover)::after,
+.content :deep(.selected)::after,
+.loupe :deep(.lifted)::after,
 .hand-chord::after,
 .caret-ghost.with-arrows::after {
   position: absolute;
@@ -1185,16 +1248,20 @@ html.dark .caret-ghost {
   color: var(--chord-color);
   pointer-events: none;
 }
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::before,
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::before,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover)::before,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover)::before,
+.content :deep(.selected)::before,
+.loupe :deep(.lifted)::before,
 .hand-chord::before,
 .caret-ghost.with-arrows::before {
   content: '‹';
   right: 100%;
   margin-right: 3px;
 }
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:hover)::after,
-.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:hover)::after,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord-label:not(.phantom):hover)::after,
+.sheet-host:not(.readonly):not(.drag-active) .content :deep(.chord:not(.phantom):hover)::after,
+.content :deep(.selected)::after,
+.loupe :deep(.lifted)::after,
 .hand-chord::after,
 .caret-ghost.with-arrows::after {
   content: '›';
@@ -1250,6 +1317,12 @@ html.dark .caret-ghost {
   border: 1px solid var(--border-color);
   border-radius: 14px;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+/* Копия строфы в лупе — только картинка: надписи аккордов листа ловят
+   указатель (pointer-events: auto), и в копии они перехватывали бы
+   elementFromPoint — позиция считалась бы по лупе, а не по листу */
+.loupe :deep(*) {
+  pointer-events: none !important;
 }
 .loupe.hidden {
   visibility: hidden;

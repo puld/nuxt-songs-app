@@ -242,3 +242,27 @@ export function caretOnSheet(page) {
 
 /** Пересекаются ли прямоугольники. */
 export const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+
+/**
+ * Настоящий палец: касания через протокол браузера (нужен контекст с
+ * hasTouch). В отличие от finger(), браузер сам решает, отдать ли жест
+ * прокрутке, и шлёт touchmove — так ловятся ошибки, которых синтетические
+ * pointer-события не видят.
+ */
+export async function realFinger(page) {
+  const cdp = await page.context().newCDPSession(page)
+  const points = (p) => [{ x: p.x, y: p.y, id: 1, radiusX: 2, radiusY: 2, force: 1 }]
+  let at = null
+  return {
+    async down(p) { at = p; await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(p) }); await page.waitForTimeout(40) },
+    async moveBy(dx, dy = 0, steps = 20) {
+      const from = at
+      for (let k = 1; k <= steps; k++) {
+        at = { x: from.x + (dx * k) / steps, y: from.y + (dy * k) / steps }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(at) })
+        await page.waitForTimeout(25)
+      }
+    },
+    async up() { await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await page.waitForTimeout(80) },
+  }
+}

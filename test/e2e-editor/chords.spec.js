@@ -17,7 +17,7 @@ import { test, expect } from '@playwright/test'
 import {
   openEditor, openSong, charBox, leftHalf, rightHalf, above, chord, center, click,
   mouseDrag, finger, popup, chordInput, insertAt, songText, originalSong,
-  pixelsToMove, oldPlaceShown, linePitch, scrollLineTo, lineBox, caretOnSheet, overlaps,
+  pixelsToMove, oldPlaceShown, linePitch, scrollLineTo, lineBox, caretOnSheet, overlaps, realFinger,
 } from './lib/user.js'
 
 const undo = (page) => page.getByRole('button', { name: /Отменить/ })
@@ -567,3 +567,86 @@ for (const screen of SCREENS) {
     })
   })
 }
+
+// ---------------------------------------------------------------------------
+// Настоящие касания на телефоне: браузер сам шлёт touch- и pointer-события
+test.describe('перенос настоящим пальцем — телефон', () => {
+  test.use({ viewport: { width: 390, height: 760 }, hasTouch: true, isMobile: true })
+  test.beforeEach(async ({ page }) => openSong(page, 'Перенос'))
+
+  // Строка у верха экрана: над пальцем лупе места нет, она встаёт сбоку — у
+  // аккорда в правой половине строки слева. Палец, идущий влево, заходит под
+  // окно лупы — позиция всё равно считается по листу, а не по копии в лупе
+  for (const [dir, word] of [[-1, 'слышать'], [1, 'снова']]) {
+    test(`аккорд у правого края, строка вверху — палец ${dir < 0 ? 'влево' : 'вправо'}, лупа до конца`, async ({ page }) => {
+      const f = await realFinger(page)
+      const grab = await center(chord(page, 'D'))
+      const to = await charBox(page, word, 1)
+      await f.down(grab)
+      // Позиция аккорда — середина зазора «сло|во»: от неё палец и отсчитывается
+      const o = await charBox(page, 'слово', 2)
+      const v = await charBox(page, 'слово', 3)
+      await f.moveBy(leftHalf(to).x - (o.x + o.width + v.x) / 2)
+      await expect(page.locator('.loupe:visible'), 'лупа пропала').toHaveCount(1)
+      await f.up()
+      const text = await songText(page)
+      expect(text).toContain(dir < 0 ? `с{D}лышать` : `с{D}нова`)
+    })
+  }
+
+  /** Сколько в лупе «приподнятых» аккордов — карточек с тенью. */
+  const liftedInLoupe = (page) => page.evaluate(() => [...document.querySelectorAll('.loupe *')]
+    .filter((el) => el.textContent.trim() && el.children.length === 0 && getComputedStyle(el).boxShadow !== 'none').length)
+
+  test('схватил аккорд — в лупе он сразу карточкой; поехал — карточка одна, у палочки', async ({ page }) => {
+    const f = await realFinger(page)
+    await f.down(await center(chord(page, 'D')))
+    await expect(page.locator('.loupe:visible')).toHaveCount(1)
+    expect(await liftedInLoupe(page)).toBe(1)
+    await f.moveBy(30, 0, 8)
+    expect(await liftedInLoupe(page)).toBe(1)
+    await f.up()
+  })
+
+  test('первая правка не сдвигает лист: место под «черновик сохранён» в шапке есть заранее', async ({ page }) => {
+    const before = await page.locator('main .song-sheet').boundingBox()
+    await finger(page).tap(leftHalf(await charBox(page, 'опять', 1)))
+    await chordInput(page).fill('F')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('main header')).toContainText('черновик сохранён')
+    const after = await page.locator('main .song-sheet').boundingBox()
+    expect(after.y).toBe(before.y)
+  })
+
+  test('лупа не перехватывает касание: под её аккордами — лист, а не копия', async ({ page }) => {
+    const f = await realFinger(page)
+    await f.down(await center(chord(page, 'D')))
+    await expect(page.locator('.loupe:visible')).toHaveCount(1)
+    const caught = await page.evaluate(() => [...document.querySelectorAll('.loupe [data-chord], .loupe [data-src]')]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0)
+      .filter((r) => document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.loupe')).length)
+    await f.up()
+    expect(caught, 'элементы копии в лупе ловят указатель').toBe(0)
+  })
+
+  test('шапка выросла посреди переноса — аккорд встаёт туда же, куда без этого', async ({ page }) => {
+    const drag = async (grow) => {
+      const f = await realFinger(page)
+      const grab = await center(chord(page, 'D'))
+      await f.down(grab)
+      await f.moveBy(-8, 0, 4)
+      // Так бывает, когда в шапке появляется «черновик сохранён»: лист съезжает вниз
+      if (grow) await page.evaluate(() => { document.querySelector('main header').style.paddingBottom = '20px' })
+      await f.moveBy(-40, 0, 12)
+      await expect(page.locator('.loupe:visible')).toHaveCount(1)
+      await f.up()
+      return songText(page)
+    }
+    const plain = await drag(false)
+    expect(plain).not.toBe(originalSong())
+    await undo(page).click()
+    expect(await songText(page)).toBe(originalSong())
+    expect(await drag(true)).toBe(plain)
+  })
+})
