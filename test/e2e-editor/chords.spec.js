@@ -594,6 +594,19 @@ test.describe('перенос настоящим пальцем — телефо
     })
   }
 
+  /** Пунктирная палочка в окне лупы (видимом), если есть. */
+  const loupeOldPlace = (page) => page.evaluate(() => {
+    const loupe = document.querySelector('.loupe')
+    if (!loupe || getComputedStyle(loupe).visibility === 'hidden') return null
+    const box = loupe.getBoundingClientRect()
+    for (const el of loupe.querySelectorAll('*')) {
+      if (getComputedStyle(el).borderLeftStyle !== 'dashed') continue
+      const r = el.getBoundingClientRect()
+      if (r.height > 10 && r.x >= box.x && r.x <= box.right && r.y >= box.y && r.bottom <= box.bottom + 1) return { x: r.x, y: r.y, height: r.height }
+    }
+    return null
+  })
+
   /** Сколько в лупе «приподнятых» аккордов — карточек с тенью. */
   const liftedInLoupe = (page) => page.evaluate(() => [...document.querySelectorAll('.loupe *')]
     .filter((el) => el.textContent.trim() && el.children.length === 0 && getComputedStyle(el).boxShadow !== 'none').length)
@@ -616,6 +629,29 @@ test.describe('перенос настоящим пальцем — телефо
     await expect(page.locator('main header')).toContainText('черновик сохранён')
     const after = await page.locator('main .song-sheet').boundingBox()
     expect(after.y).toBe(before.y)
+  })
+
+  test('в лупе видна палочка старого места — у фантома аккорда', async ({ page }) => {
+    const f = await realFinger(page)
+    await f.down(await center(chord(page, 'G')))
+    // Пока не поехал — старого места ещё нет
+    expect(await loupeOldPlace(page)).toBeNull()
+    // Недалеко: лупа увеличивает вдвое и держит в центре новое место — старое
+    // при дальнем переносе честно уходит за край окна
+    await f.moveBy(25, 0, 8)
+    const stick = await loupeOldPlace(page)
+    expect(stick, 'в лупе нет палочки старого места').not.toBeNull()
+    // Фантом G в лупе — бледная надпись; палочка у её левого края (аккорд стоял перед «же»)
+    const phantom = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('.loupe [data-chord]')].find((e) => e.textContent.trim() === 'G' && Number(getComputedStyle(e).opacity) < 0.6)
+      const r = el?.getBoundingClientRect()
+      return r && { x: r.x, y: r.y, height: r.height }
+    })
+    expect(phantom, 'в лупе нет фантома').not.toBeNull()
+    expect(Math.abs(stick.x - phantom.x), 'палочка далеко от фантома').toBeLessThanOrEqual(12)
+    expect(stick.y, 'палочка не под фантомом').toBeGreaterThan(phantom.y)
+    await f.up()
+    expect(await loupeOldPlace(page)).toBeNull()
   })
 
   test('лупа не перехватывает касание: под её аккордами — лист, а не копия', async ({ page }) => {

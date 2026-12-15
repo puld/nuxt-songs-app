@@ -876,10 +876,46 @@ function updateLoupe(fingerX, fingerY) {
     anchorY: LOUPE_ANCHOR_Y,
   })
   inner.style.transform = `translate(${o.x}px, ${o.y}px) scale(${LOUPE_SCALE})`
+  placeLoupeOrigin(inner, rect, c.part)
   const at = loupePlacement({ x: fingerX, y: fingerY, width: LOUPE_W, height: LOUPE_H, viewWidth: window.innerWidth, viewHeight: window.innerHeight })
   // Каретка ниже полной высоты строки: над ней в окне должна поместиться
   // копия перетаскиваемого аккорда
   loupe.value = { ...at, caretHeight: Math.min(c.height * LOUPE_SCALE, 40) }
+}
+
+/**
+ * Старая позиция переносимого аккорда — и в лупе: на листе её бледную палочку
+ * закрывает палец, а у строки вверху экрана и сама лупа (она встаёт сбоку от
+ * пальца, поверх строки). Палочка лежит внутри увеличенной копии строфы, в
+ * координатах листа до увеличения, — поэтому стоит ровно у фантома. Элемент
+ * создаётся вручную, scoped-стили на него не действуют — оформление inline,
+ * как у `.caret.origin` (1px до увеличения = 2px на экране).
+ */
+let loupeOriginEl = null
+function placeLoupeOrigin(inner, partRect, part) {
+  const o = origin.value
+  const d = drag.value
+  if (!o || !d || d.origin.part !== part) {
+    loupeOriginEl?.remove()
+    return
+  }
+  if (!loupeOriginEl) {
+    loupeOriginEl = document.createElement('div')
+    loupeOriginEl.className = 'loupe-origin'
+    Object.assign(loupeOriginEl.style, {
+      position: 'absolute',
+      width: '0',
+      borderLeft: '1px dashed var(--text-secondary)',
+      opacity: '0.6',
+      pointerEvents: 'none',
+    })
+  }
+  if (loupeOriginEl.parentNode !== inner) inner.appendChild(loupeOriginEl)
+  Object.assign(loupeOriginEl.style, {
+    left: `${loupeBase.x + o.clientX - partRect.left - 0.5}px`,
+    top: `${loupeBase.y + o.clientBottom - o.height - partRect.top}px`,
+    height: `${o.height}px`,
+  })
 }
 
 function hideLoupe() {
