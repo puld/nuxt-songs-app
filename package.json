@@ -28,6 +28,7 @@
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:editor": "playwright test --config playwright.editor.config.js",
     "prepare": "husky"
   },
   "dependencies": {

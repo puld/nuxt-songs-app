@@ -128,6 +128,7 @@
       :key="popup.key"
       :mode="popup.mode"
       :initial="popup.chord"
+      :autofocus="!popup.touch"
       :note="popup.note"
       :suggestions="suggestions"
       :diatonic-chords="diatonic"
@@ -146,7 +147,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { parseChordText, serialize, insertChord, updateChord, removeChord, moveChord, normalizePasses, splitPass } from '../../../lib/chordEditModel.js'
 import { songFileParts } from '../../../lib/songFileParts.js'
 import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEditView.js'
-import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y } from '../../../lib/chordEditGesture.js'
+import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
 import ChordPopup from './ChordPopup.vue'
@@ -329,11 +330,7 @@ function afterLayout() {
     if (point) {
       caret.value = { ...d.target, ...point }
       // Насколько сдвинулся текст под новой позицией при перерисовке
-      if (d.before) {
-        const shift = d.shift || { x: 0, y: 0 }
-        d.shift = { x: shift.x + point.clientX - d.before.x, y: shift.y + point.clientBottom - d.before.y }
-        d.before = null
-      }
+      d.track = reflowDrag(d.track, trackPoint(partEl, d.target.at, d.target.copy))
     }
     const fromEl = sheet.value.querySelector(`[data-part="${d.origin.part}"]`)
     const moved = d.target.at !== d.origin.at || (d.target.copy || '') !== d.origin.copy
@@ -404,9 +401,19 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !sheet.value?.contains(el) || el.closest('.repeat-toggle')) return null
-  const partEl = el.closest('[data-part]')
-  if (!partEl) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs')) return null
+  // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
+  // высоте которой клик: колонка шириной по самой длинной строке, и клик
+  // «в конец строки» правее неё иначе пропадал бы
+  let partEl = el.closest('[data-part]')
+  if (!partEl) {
+    partEl = [...sheet.value.querySelectorAll('[data-part]')].find((p) => {
+      const r = p.getBoundingClientRect()
+      return clientY >= r.top && clientY <= r.bottom
+    })
+    if (!partEl) return null
+  }
+  const outside = !el.closest('[data-part]')
 
   let src
   let after
@@ -422,7 +429,7 @@ function hitTest(clientX, clientY) {
     copy = charEl.dataset.copy || ''
     pass = Number(charEl.dataset.pass) || null
   } else {
-    if (!el.closest('.content')) return null
+    if (!outside && !el.closest('.content, .part-label')) return null
     const boxes = []
     for (const ch of partEl.querySelectorAll('[data-src]')) {
       const r = ch.getBoundingClientRect()
@@ -552,7 +559,15 @@ function onPointerDown(e) {
       copy: fromEl?.dataset.copy || '',
       part: Number(fromEl?.closest('[data-part]')?.dataset.part ?? 0),
     }
-    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin }
+    // Опора захвата — позиция аккорда, а не точка нажатия на надписи: иначе
+    // первая же позиция уезжала на полнадписи вправо, и влево аккорд
+    // приходилось тащить вдвое дальше, чем вправо
+    const fromPart = sheet.value.querySelector(`[data-part="${origin.part}"]`)
+    const originPoint = fromPart && origin.at != null ? caretPoint(fromPart, origin.at, origin.copy) : null
+    // Исходная позиция — уже принятая: ключ как у hitTest (part|copy|at)
+    const originKey = origin.at != null ? `${origin.part}|${origin.copy}|${origin.at}` : null
+    const track = startDrag({ x: e.clientX, y: e.clientY }, originPoint && trackPoint(fromPart, origin.at, origin.copy), originKey)
+    drag.value = { id: chordId, x0: e.clientX, y0: e.clientY, active: false, touch: isTouch, font, copy, pass, count, origin, track }
     listen(true)
     return
   }
@@ -600,23 +615,22 @@ function onGestureMove(e) {
   if (d) {
     if (!d.active && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < DRAG_THRESHOLD) return
     d.active = true
-    d.last = { x: e.clientX, y: e.clientY }
-    // После смены позиции текст в предпросмотре сдвигается (распорка на
-    // старом месте схлопнулась, на новом раскрылась, у строфы поменялся
-    // интервал строк), а указатель — нет. Сдвиг текста копится в d.shift
-    // (см. afterLayout) и прибавляется к указателю: он «видит» ту же букву,
-    // что и до перерисовки, — иначе аккорд перескакивал бы через буквы и строки
-    const shift = d.shift || { x: 0, y: 0 }
-    const hit = hitTest(e.clientX + shift.x, e.clientY + shift.y)
-    if (hit && acceptTarget(d, hit)) {
-      // Где была каретка до перерисовки — сравнить с тем, где окажется после
-      d.before = { x: hit.clientX, y: hit.clientBottom }
+    const pointer = { x: e.clientX, y: e.clientY }
+    d.last = pointer
+    // Указатель с поправками захвата и перерисовки (lib/chordEditGesture.js:
+    // startDrag / dragPoint / reflowDrag) и порогом против дрожания (acceptDrag)
+    const p = dragPoint(d.track, pointer)
+    const hit = hitTest(p.x, p.y)
+    const key = hit && `${hit.part}|${hit.copy || ''}|${hit.at}`
+    if (hit && acceptDrag(d.track, key, pointer)) {
+      // Где каретка новой позиции до перерисовки — сравнить с тем, где окажется после
+      const partEl = sheet.value.querySelector(`[data-part="${hit.part}"]`)
+      d.track = moveDrag(d.track, key, pointer, trackPoint(partEl, hit.at, hit.copy))
       d.target = hit
-      d.changedAt = { x: e.clientX, y: e.clientY }
       caret.value = hit
       const next = previewAt(d, hit)
       // Лист не перерисуется (предпросмотра не было и нет) — сдвигу текста неоткуда взяться
-      if (!next && !preview.value) d.before = null
+      if (!next && !preview.value) d.track = reflowDrag(d.track, null)
       preview.value = next // раскладка → afterLayout поправит палочки и копию
     } else if (d.touch) {
       updateLoupe(e.clientX, e.clientY)
@@ -635,7 +649,7 @@ function onGestureEnd() {
   if (touch) {
     const hit = hitTest(touch.x0, touch.y0)
     endGesture()
-    if (hit) openPopup({ mode: 'insert', at: hit.at, pass: hit.pass, point: hit })
+    if (hit) openPopup({ mode: 'insert', at: hit.at, pass: hit.pass, point: hit, touch: true })
     return
   }
   const d = drag.value
@@ -643,7 +657,7 @@ function onGestureEnd() {
   const target = d ? d.target : caret.value
   endGesture()
   if (place) {
-    if (target) openPopup({ mode: 'insert', at: target.at, pass: target.pass, point: target })
+    if (target) openPopup({ mode: 'insert', at: target.at, pass: target.pass, point: target, touch: place.pointerType === 'touch' })
     return
   }
   if (!d) return
@@ -656,25 +670,32 @@ function onGestureEnd() {
   const el = sheet.value.querySelector(`[data-chord="${d.id}"]${d.copy ? `[data-copy="${d.copy}"]` : ''}`)
   if (chord && el) {
     const r = el.getBoundingClientRect()
-    openPopup({ mode: 'edit', chord, inCopy: Boolean(d.copy), pass: d.pass, count: d.count, point: { clientX: r.left, clientBottom: r.bottom } })
+    openPopup({ mode: 'edit', chord, inCopy: Boolean(d.copy), pass: d.pass, count: d.count, point: { clientX: r.left, clientBottom: r.bottom }, touch: d.touch })
   }
 }
 
-/** Сдвиг указателя от точки прошлой смены позиции, после которого её можно сменить снова, px. */
-const PREVIEW_HYSTERESIS = 8
-
 /**
- * Принять новую позицию предпросмотра. Сразу после смены текст под
- * указателем сдвигается (слово раздвинулось или сомкнулось), и hitTest может
- * дать соседнюю позицию, хотя рука не двигалась, — без порога аккорд прыгал
- * бы туда-обратно. Поэтому сменить позицию можно, только отойдя от точки
- * прошлой смены на PREVIEW_HYSTERESIS.
+ * Точка позиции для отслеживания переноса: середина области позиции по x,
+ * середина «полосы» строки по y — от низа предыдущей строки до низа своей (строка
+ * аккордов относится к строке под ней). От середины полосы до соседней строки
+ * одинаково далеко вверх и вниз.
  */
-function acceptTarget(d, hit) {
-  const key = (t) => `${t.part}|${t.copy || ''}|${t.at}`
-  if (!d.target) return true
-  if (key(hit) === key(d.target)) return false
-  return Math.hypot(d.last.x - d.changedAt.x, d.last.y - d.changedAt.y) >= PREVIEW_HYSTERESIS
+function trackPoint(partEl, at, copy = '') {
+  const point = partEl && caretPoint(partEl, at, copy)
+  if (!point) return null
+  const content = partEl.querySelector('.content')
+  const line = content ? parseFloat(getComputedStyle(content).lineHeight) : NaN
+  const pitch = Number.isFinite(line) ? line : point.height * 1.5
+  // По x — середина области позиции: от правого края буквы до неё до левого
+  // края буквы после. Под кластером это середина распорки — иначе влево
+  // приходилось бы сперва пересечь всю распорку (это всё та же позиция),
+  // и на букву влево уходило 40 px против 8 вправо
+  const sel = (src) => (copy ? `[data-src="${src}"][data-copy="${copy}"]` : `[data-src="${src}"]:not([data-copy])`)
+  const own = partEl.querySelector(sel(at))?.getBoundingClientRect()
+  const prev = partEl.querySelector(sel(at - 1))?.getBoundingClientRect()
+  const sameLine = own && prev && own.width > 0 && Math.abs(own.top - prev.top) < 4
+  const x = sameLine ? (prev.right + own.left) / 2 : point.clientX
+  return { x, y: point.clientBottom - pitch / 2 }
 }
 
 /**
@@ -832,13 +853,23 @@ const loupeCaretStyle = computed(() => loupe.value && {
   top: `${LOUPE_ANCHOR_Y * 100}%`,
 })
 
+/**
+ * Клик вне листа (список песен, шапка) закрывает окно аккорда. Внутри листа
+ * это делает onPointerDown — там же решается, что клик не начинает вставку.
+ */
+function onOutsidePointer(e) {
+  if (popup.value && !host.value?.contains(e.target)) closePopup()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  document.addEventListener('pointerdown', onOutsidePointer, true)
   host.value.addEventListener('touchmove', onTouchMove, { passive: false })
   host.value.addEventListener('contextmenu', onContextMenu)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
+  document.removeEventListener('pointerdown', onOutsidePointer, true)
   listen(false)
   if (touch) clearTimeout(touch.timer)
 })
@@ -855,7 +886,7 @@ let popupKey = 0
  * вставленного он берётся из его места в новом списке, а не из insertChord.
  * `group` склеивает правки одной всплывашки в один шаг «Отменить».
  */
-function openPopup({ mode, at, chord = null, after, pass = null, count = null, inCopy = false, point }) {
+function openPopup({ mode, at, chord = null, after, pass = null, count = null, inCopy = false, point, touch = false }) {
   const width = Math.min(544, window.innerWidth - 16)
   popup.value = {
     key: ++popupKey,
@@ -866,6 +897,8 @@ function openPopup({ mode, at, chord = null, after, pass = null, count = null, i
     chord,
     id: chord ? chord.id : null,
     created: false,
+    // Открыто касанием — без фокуса в поле: экранная клавиатура не выезжает
+    touch,
     // Проход копии развёрнутого повтора: новый аккорд встанет только в него
     pass,
     // Общий аккорд, открытый в копии: первая правка отделит этот проход
@@ -969,7 +1002,7 @@ function onRemove() {
 function onAddAfter() {
   const p = popup.value
   if (p?.id == null) return
-  openPopup({ mode: 'insert', at: p.chord.at, after: p.chord.id, point: { clientX: p.x + 24, clientBottom: p.y - 8 } })
+  openPopup({ mode: 'insert', at: p.chord.at, after: p.chord.id, pass: p.pass, point: { clientX: p.x + 24, clientBottom: p.y - 8 }, touch: p.touch })
 }
 </script>
 

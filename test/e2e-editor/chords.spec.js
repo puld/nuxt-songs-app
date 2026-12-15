@@ -1,0 +1,478 @@
+/**
+ * Редактор аккордов глазами пользователя: вставка, окно аккорда, перенос
+ * мышью и пальцем, повторы по проходам.
+ *
+ * Каждый тест — сценарий действий; результат — текст песни из «Сохранить
+ * файл». Где важно ощущение (одинаково ли влево и вправо, не дёргается ли
+ * текст), проверяется то, что видно на экране.
+ *
+ * Фикстура — test/e2e-editor/fixtures/bundle.txt:
+ *   «Перенос»: Бо{G}же, слышать сло{C}{D}во снова / Ты позволил{Am} нам опять / …
+ *   «Повторы»: повтор на всю строку, внутри строки, многострочный
+ *   «Проходы»: /{2:Dm}Раз два три /2р.
+ *   «Пустая»: без аккордов
+ */
+import { test, expect } from '@playwright/test'
+import {
+  openEditor, openSong, charBox, leftHalf, rightHalf, above, chord, center, click,
+  mouseDrag, finger, popup, chordInput, insertAt, songText, originalSong,
+  pixelsToMove, oldPlaceShown, linePitch,
+} from './lib/user.js'
+
+const undo = (page) => page.getByRole('button', { name: /Отменить/ })
+const redo = (page) => page.getByRole('button', { name: /Повторить/ })
+
+test.beforeEach(async ({ page }) => {
+  await openEditor(page)
+})
+
+// ---------------------------------------------------------------------------
+test.describe('вставка аккорда', () => {
+  test.beforeEach(async ({ page }) => openSong(page, 'Пустая'))
+
+  test('левая половина буквы — аккорд перед ней, правая — после', async ({ page }) => {
+    await insertAt(page, leftHalf(await charBox(page, 'без')), 'E')
+    await insertAt(page, rightHalf(await charBox(page, 'Совсем', 1)), 'F')
+    expect(await songText(page, '0004.txt')).toContain('Со{F}всем {E}без аккордов')
+  })
+
+  test('клик над строкой (в строке аккордов) — на эту строку, а не на строку выше', async ({ page }) => {
+    // В куплете с аккордами над каждой строкой есть строка аккордов
+    await openSong(page, 'Перенос')
+    await insertAt(page, above(await charBox(page, 'Свет')), 'A')
+    expect(await songText(page)).toContain('\n{A}Свет Твой')
+  })
+
+  test('клик левее начала строки (в поле листа) — аккорд в начало этой строки', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    const first = await charBox(page, 'Свет')
+    await insertAt(page, { x: first.x - 60, y: first.y + first.height / 2 }, 'E')
+    expect(await songText(page)).toContain('\n{E}Свет Твой')
+  })
+
+  test('клик правее конца строки — аккорд в конце строки', async ({ page }) => {
+    const last = await charBox(page, 'аккордов', 7)
+    await insertAt(page, { x: last.x + last.width + 30, y: last.y + last.height / 2 }, 'B')
+    expect(await songText(page, '0004.txt')).toContain('аккордов{B}\n')
+  })
+
+  test('нажал, повёл и отпустил мышью — аккорд там, где отпустил', async ({ page }) => {
+    const from = leftHalf(await charBox(page, 'Совсем'))
+    const to = leftHalf(await charBox(page, 'аккордов'))
+    await mouseDrag(page, from, to.x - from.x, to.y - from.y)
+    await expect(chordInput(page)).toBeFocused()
+    await page.keyboard.type('C')
+    await page.keyboard.press('Escape')
+    expect(await songText(page, '0004.txt')).toContain('Совсем без {C}аккордов')
+  })
+
+  test('Esc до отпускания — окна нет и ничего не поставлено', async ({ page }) => {
+    const from = leftHalf(await charBox(page, 'Совсем'))
+    await mouseDrag(page, from, 60, 0, { release: false })
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(popup(page)).toHaveCount(0)
+    expect(await songText(page, '0004.txt')).toBe(originalSong('0004.txt'))
+  })
+
+  test('пальцем: короткое касание открывает окно сразу, аккорд — из сетки', async ({ page }) => {
+    await finger(page).tap(leftHalf(await charBox(page, 'ещё')))
+    await expect(popup(page)).toBeVisible()
+    await popup(page).getByRole('button', { name: 'D', exact: true }).click()
+    expect(await songText(page, '0004.txt')).toContain('{D}ещё')
+  })
+
+  test('пальцем: окно без фокуса в поле — клавиатура не выезжает; коснулся поля — печатай', async ({ page }) => {
+    await finger(page).tap(leftHalf(await charBox(page, 'ещё')))
+    await expect(popup(page)).toBeVisible()
+    await expect(chordInput(page)).not.toBeFocused()
+    await chordInput(page).click()
+    await expect(chordInput(page)).toBeFocused()
+    await page.keyboard.type('N.C.')
+    await page.keyboard.press('Escape')
+    expect(await songText(page, '0004.txt')).toContain('{N.C.}ещё')
+  })
+
+  test('пальцем: правка существующего аккорда — тоже без фокуса в поле', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    await finger(page).tap(await center(chord(page, 'G')))
+    await expect(chordInput(page)).toHaveValue('G')
+    await expect(chordInput(page)).not.toBeFocused()
+  })
+
+  test('мышью: окно сразу с фокусом в поле — можно печатать', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'ещё')))
+    await expect(chordInput(page)).toBeFocused()
+  })
+
+  test('пальцем: свайп — это прокрутка, не вставка', async ({ page }) => {
+    await finger(page).drag(leftHalf(await charBox(page, 'ещё')), 0, -60, { steps: 4 })
+    await expect(popup(page)).toHaveCount(0)
+    await expect(page.locator('.loupe:visible')).toHaveCount(0)
+  })
+
+  test('пальцем: удержание и ведение — аккорд там, где отпустил', async ({ page }) => {
+    const from = leftHalf(await charBox(page, 'ещё'))
+    const to = leftHalf(await charBox(page, 'текста'))
+    await finger(page).drag(from, to.x - from.x, to.y - from.y, { hold: 400 })
+    await expect(popup(page)).toBeVisible()
+    await popup(page).getByRole('button', { name: 'G', exact: true }).click()
+    expect(await songText(page, '0004.txt')).toContain('ещё строка {G}текста')
+  })
+})
+
+// ---------------------------------------------------------------------------
+test.describe('окно аккорда', () => {
+  test.beforeEach(async ({ page }) => openSong(page, 'Пустая'))
+
+  test('набранное видно на листе сразу, ещё до закрытия окна', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await page.keyboard.type('Am')
+    await expect(chord(page, 'Am')).toBeVisible()
+    await expect(popup(page)).toBeVisible()
+  })
+
+  test('Esc оставляет аккорд; одна отмена убирает вставку целиком, повтор возвращает', async ({ page }) => {
+    await insertAt(page, leftHalf(await charBox(page, 'без')), 'Am7')
+    await undo(page).click()
+    expect(await songText(page, '0004.txt')).toBe(originalSong('0004.txt'))
+    await redo(page).click()
+    expect(await songText(page, '0004.txt')).toContain('{Am7}без')
+  })
+
+  test('набрал и стёр у нового — аккорда нет', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await page.keyboard.type('G')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Escape')
+    expect(await songText(page, '0004.txt')).toBe(originalSong('0004.txt'))
+  })
+
+  test('стёр текст у существующего и закрыл — аккорд остался прежним', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    await click(page, await center(chord(page, 'G')))
+    await expect(chordInput(page)).toHaveValue('G')
+    await chordInput(page).fill('')
+    await page.keyboard.press('Escape')
+    expect(await songText(page)).toContain('Бо{G}же')
+  })
+
+  test('галочка «в строке» применяется сразу', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await page.keyboard.type('G')
+    await page.getByLabel(/внутри строки/i).check()
+    await page.keyboard.press('Escape')
+    expect(await songText(page, '0004.txt')).toContain('{_G}без')
+  })
+
+  test('аккорд из сетки ставится и закрывает окно', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await popup(page).getByRole('button', { name: 'D7', exact: true }).click()
+    await expect(popup(page)).toHaveCount(0)
+    expect(await songText(page, '0004.txt')).toContain('{D7}без')
+  })
+
+  test('в сетке диезы, а не бемоли: A#, D#, G# — на гитаре так проще', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    for (const name of ['A#', 'D#', 'G#', 'A#m', 'D#7']) {
+      await expect(popup(page).getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    for (const name of ['Bb', 'Eb', 'Ab']) {
+      await expect(popup(page).getByRole('button', { name, exact: true })).toHaveCount(0)
+    }
+    await popup(page).getByRole('button', { name: 'A#', exact: true }).click()
+    expect(await songText(page, '0004.txt')).toContain('{A#}без')
+  })
+
+  test('«+ ещё аккорд после» — второй аккорд в ту же точку, следом', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await page.keyboard.type('G')
+    await page.getByRole('button', { name: /ещё после/ }).click()
+    await page.keyboard.type('E')
+    await page.keyboard.press('Escape')
+    expect(await songText(page, '0004.txt')).toContain('{G}{E}без')
+  })
+
+  test('«Удалить» убирает аккорд', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    await click(page, await center(chord(page, 'G')))
+    await page.getByRole('button', { name: 'Удалить' }).click()
+    expect(await songText(page)).toContain('Боже, слышать')
+  })
+
+  test('клик мимо окна закрывает его, набранное остаётся', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'без')))
+    await page.keyboard.type('Em')
+    await page.mouse.click(5, 300)
+    await expect(popup(page)).toHaveCount(0)
+    expect(await songText(page, '0004.txt')).toContain('{Em}без')
+  })
+})
+
+// ---------------------------------------------------------------------------
+test.describe('перенос мышью', () => {
+  test.beforeEach(async ({ page }) => openSong(page, 'Перенос'))
+
+  test('короткий клик по аккорду открывает его правку, а не переносит', async ({ page }) => {
+    await click(page, await center(chord(page, 'G')))
+    await expect(chordInput(page)).toHaveValue('G')
+    await page.keyboard.press('Escape')
+    expect(await songText(page)).toBe(originalSong())
+  })
+
+  test('дрожание руки меньше порога — тоже правка, а не перенос', async ({ page }) => {
+    await mouseDrag(page, await center(chord(page, 'G')), 2, 1, { steps: 2 })
+    await expect(chordInput(page)).toHaveValue('G')
+    await page.keyboard.press('Escape')
+    expect(await songText(page)).toBe(originalSong())
+  })
+
+  for (const name of ['G', 'D', 'Am']) {
+    test(`на букву влево и на букву вправо — одинаковое движение (${name})`, async ({ page }) => {
+      const grab = await center(chord(page, name))
+      const left = await pixelsToMove(page, grab, -1)
+      const right = await pixelsToMove(page, grab, 1)
+      expect(Math.abs(left - right), `влево ${left}px, вправо ${right}px`).toBeLessThanOrEqual(4)
+    })
+  }
+
+  test('перенос на k букв вправо попадает ровно на k-ю букву', async ({ page }) => {
+    // G стоит перед «ж» в «Боже»; тащим на «е», «,», и через пробел на «с»
+    const targets = [['Боже', 3, 'Бож{G}е,'], ['Боже,', 4, 'Боже{G},'], ['слышать', 0, ' {G}слышать']]
+    for (const [word, i, expected] of targets) {
+      // От позиции аккорда (левый край «ж») — к самой букве, а не к её краю
+      const origin = await charBox(page, 'Боже', 2)
+      const target = await charBox(page, word, i)
+      await mouseDrag(page, await center(chord(page, 'G')), leftHalf(target).x - origin.x, 0, { steps: 16 })
+      expect(await songText(page)).toContain(expected)
+      await undo(page).click()
+    }
+  })
+
+  test('перенос на k букв влево попадает ровно на k-ю букву', async ({ page }) => {
+    // Am стоит перед пробелом после «позволил»; тащим на «л» и «и»
+    const targets = [[7, 'позволи{Am}л нам'], [6, 'позвол{Am}ил нам']]
+    for (const [i, expected] of targets) {
+      const origin = await charBox(page, 'позволил ', 8)
+      const target = await charBox(page, 'позволил', i)
+      await mouseDrag(page, await center(chord(page, 'Am')), leftHalf(target).x - origin.x, 0, { steps: 16 })
+      expect(await songText(page)).toContain(expected)
+      await undo(page).click()
+    }
+  })
+
+  test('вниз и вверх ровно на одну строку', async ({ page }) => {
+    const pitch = await linePitch(page, 'позволил', 'Свет Твой')
+    await mouseDrag(page, await center(chord(page, 'Am')), 0, pitch, { steps: 16 })
+    let text = await songText(page)
+    expect(text).toContain('Ты позволил нам опять')
+    expect(text).toMatch(/Свет Твой в \{Am\}нас|Свет Твой в нас\{Am\}| \{Am\}проник|Твой \{Am\}в/)
+    await undo(page).click()
+    await mouseDrag(page, await center(chord(page, 'Am')), 0, -pitch, { steps: 16 })
+    text = await songText(page)
+    expect(text).toContain('Ты позволил нам опять')
+    expect(text.split('\n')[2]).toMatch(/\{Am\}/)
+  })
+
+  test('на занятое место — встаёт следом за стоящими там', async ({ page }) => {
+    const from = await charBox(page, 'Боже', 2)
+    const to = await charBox(page, 'слово', 3)
+    await mouseDrag(page, await center(chord(page, 'G')), to.x - from.x, 0, { steps: 24 })
+    expect(await songText(page)).toContain('сло{C}{D}{G}во')
+  })
+
+  test('довёл до кластера и рука подрагивает — позиция не прыгает, аккорд встаёт в кластер', async ({ page }) => {
+    const from = await charBox(page, 'Боже', 2)
+    const to = await charBox(page, 'слово', 3)
+    const grab = await center(chord(page, 'G'))
+    await mouseDrag(page, grab, leftHalf(to).x - from.x, 0, { steps: 24, release: false })
+    // слово раздвинулось под кластер; рука дрожит на ±3 px
+    const end = { x: grab.x + leftHalf(to).x - from.x, y: grab.y }
+    for (let k = 0; k < 12; k++) {
+      await page.mouse.move(end.x + (k % 2 ? 3 : -3), end.y)
+      await page.waitForTimeout(25)
+    }
+    await page.mouse.move(end.x, end.y)
+    await page.mouse.up()
+    expect(await songText(page)).toContain('сло{C}{D}{G}во')
+  })
+
+  test('отпустил на том же месте — ничего не изменилось и отменять нечего', async ({ page }) => {
+    const grab = await center(chord(page, 'G'))
+    await page.mouse.move(grab.x, grab.y)
+    await page.mouse.down()
+    await page.mouse.move(grab.x + 20, grab.y, { steps: 4 })
+    await page.mouse.move(grab.x, grab.y, { steps: 4 })
+    await page.mouse.up()
+    await page.keyboard.press('Escape')
+    expect(await songText(page)).toBe(originalSong())
+    await expect(undo(page)).toBeDisabled()
+  })
+
+  test('Esc во время переноса — всё как было', async ({ page }) => {
+    await mouseDrag(page, await center(chord(page, 'G')), 80, 0, { release: false })
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    expect(await songText(page)).toBe(originalSong())
+  })
+
+  test('аккорд из кластера: пока тащишь, слово на старом месте не сдвигается', async ({ page }) => {
+    const before = await charBox(page, 'слово', 3)
+    await mouseDrag(page, await center(chord(page, 'D')), 90, 0, { release: false, steps: 24 })
+    const during = await charBox(page, 'слово', 3)
+    expect(Math.abs(during.x - before.x)).toBeLessThan(1)
+    await page.mouse.up()
+    expect(await songText(page)).toMatch(/сло\{C\}во.*\{D\}/)
+  })
+
+  test('перенос отменяется одним шагом', async ({ page }) => {
+    await mouseDrag(page, await center(chord(page, 'G')), 60, 0)
+    expect(await songText(page)).not.toBe(originalSong())
+    await undo(page).click()
+    expect(await songText(page)).toBe(originalSong())
+  })
+
+  test('во время переноса видны старая позиция и сам аккорд на новом месте', async ({ page }) => {
+    await mouseDrag(page, await center(chord(page, 'G')), 60, 0, { release: false })
+    expect(await oldPlaceShown(page)).toBe(true)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    expect(await oldPlaceShown(page)).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+test.describe('перенос пальцем', () => {
+  test.beforeEach(async ({ page }) => openSong(page, 'Перенос'))
+
+  test('аккорд хватается и когда палец чуть мимо надписи', async ({ page }) => {
+    const g = await chord(page, 'G').boundingBox()
+    const from = { x: g.x + g.width / 2, y: g.y + g.height + 8 }
+    const to = await charBox(page, 'слышать', 0)
+    const origin = await charBox(page, 'Боже', 2)
+    await finger(page).drag(from, leftHalf(to).x - origin.x, 0, { steps: 20 })
+    expect(await songText(page)).toContain(' {G}слышать')
+  })
+
+  for (const name of ['G', 'D']) {
+    test(`пальцем на букву влево и вправо — одинаково (${name})`, async ({ page }) => {
+      const grab = await center(chord(page, name))
+      const left = await pixelsToMove(page, grab, -1, { touch: true })
+      const right = await pixelsToMove(page, grab, 1, { touch: true })
+      expect(Math.abs(left - right), `влево ${left}px, вправо ${right}px`).toBeLessThanOrEqual(4)
+    })
+  }
+
+  test('пока тащишь пальцем, видна лупа; отпустил — лупы нет', async ({ page }) => {
+    const f = finger(page)
+    const grab = await center(chord(page, 'G'))
+    await f.drag(grab, 50, 0, { release: false })
+    await expect(page.locator('.loupe:visible')).toHaveCount(1)
+    await f.up({ x: grab.x + 50, y: grab.y })
+    await expect(page.locator('.loupe:visible')).toHaveCount(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+test.describe('повторы по проходам', () => {
+  const toggle = (page, text = '/2р.') => page.locator('main button').filter({ hasText: text }).first()
+  const collapse = (page) => page.getByRole('button', { name: /Свернуть/ }).first()
+  const count = async (page, needle) => {
+    let n = 0
+    for (;;) { try { await charBox(page, needle, 0, n); n++ } catch { return n } }
+  }
+
+  test.beforeEach(async ({ page }) => openSong(page, 'Повторы'))
+
+  test('«/2р.» разворачивает повтор, значок сворачивает обратно', async ({ page }) => {
+    expect(await count(page, 'Целая строка повтора')).toBe(1)
+    await toggle(page).click()
+    expect(await count(page, 'Целая строка повтора')).toBe(2)
+    await collapse(page).click()
+    expect(await count(page, 'Целая строка повтора')).toBe(1)
+  })
+
+  test('повтор на всю строку — копии отдельными строками; внутри строки — в одной', async ({ page }) => {
+    await toggle(page).click()
+    const a = await charBox(page, 'Целая', 0, 0)
+    const b = await charBox(page, 'Целая', 0, 1)
+    expect(b.y).toBeGreaterThan(a.y + 5)
+    await page.locator('main button').filter({ hasText: '/2р.' }).first().click() // второй повтор — внутри строки
+    const c = await charBox(page, 'строки повтор', 0, 0)
+    const d = await charBox(page, 'строки повтор', 0, 1)
+    expect(Math.abs(d.y - c.y)).toBeLessThan(4)
+  })
+
+  test('аккорд во второй копии — только второму проходу, свернуть нельзя', async ({ page }) => {
+    await toggle(page).click()
+    await insertAt(page, leftHalf(await charBox(page, 'Целая', 0, 1)), 'E')
+    expect(await songText(page, '0002.txt')).toContain('/{2:E}Целая строка повтора /2р.')
+    await expect(collapse(page)).toBeDisabled()
+  })
+
+  test('общий аккорд, перенесённый во второй копии, в первой остаётся на месте', async ({ page }) => {
+    await insertAt(page, leftHalf(await charBox(page, 'Целая')), 'E')
+    await toggle(page).click()
+    const from = await charBox(page, 'Целая', 0, 1)
+    const to = await charBox(page, 'строка', 0, 1)
+    await mouseDrag(page, await center(chord(page, 'E', 1)), to.x - from.x, 0, { steps: 20 })
+    const text = await songText(page, '0002.txt')
+    expect(text).toContain('{1:E}Целая')
+    expect(text).toContain('{2:E}строка')
+  })
+
+  test('правка общего аккорда в одной копии меняет только её проход', async ({ page }) => {
+    await insertAt(page, leftHalf(await charBox(page, 'Целая')), 'E')
+    await toggle(page).click()
+    await click(page, await center(chord(page, 'E', 0)))
+    await chordInput(page).fill('F')
+    await page.keyboard.press('Escape')
+    const text = await songText(page, '0002.txt')
+    expect(text).toMatch(/\{1:F\}\{2:E\}Целая|\{2:E\}\{1:F\}Целая/)
+  })
+
+  test('аккорд из-за повтора, перенесённый во вторую копию, — только второму проходу', async ({ page }) => {
+    await insertAt(page, leftHalf(await charBox(page, 'Внутри')), 'A')
+    await toggle(page).click()
+    const from = await charBox(page, 'Внутри')
+    const to = await charBox(page, 'Целая', 0, 1)
+    await mouseDrag(page, await center(chord(page, 'A')), to.x - from.x, to.y - from.y, { steps: 24 })
+    expect(await songText(page, '0002.txt')).toContain('/{2:A}Целая')
+  })
+
+  test('аккорд прохода, вынесенный из повтора, теряет номер', async ({ page }) => {
+    await toggle(page).click()
+    await insertAt(page, leftHalf(await charBox(page, 'Целая', 0, 1)), 'E')
+    const from = await charBox(page, 'Целая', 0, 1)
+    const to = await charBox(page, 'Внутри')
+    await mouseDrag(page, await center(chord(page, 'E')), to.x - from.x, to.y - from.y, { steps: 24 })
+    const text = await songText(page, '0002.txt')
+    expect(text).toContain('{E}Внутри')
+    expect(text).not.toContain(':E}')
+  })
+
+  test('одинаковый аккорд в обеих копиях становится общим — свернуть снова можно', async ({ page }) => {
+    await toggle(page).click()
+    await insertAt(page, leftHalf(await charBox(page, 'Целая', 0, 1)), 'E')
+    await insertAt(page, leftHalf(await charBox(page, 'Целая', 0, 0)), 'E')
+    expect(await songText(page, '0002.txt')).toContain('/{E}Целая')
+    await expect(collapse(page)).toBeEnabled()
+  })
+
+  test('песня с пометками проходов открывается с развёрнутым повтором', async ({ page }) => {
+    await openSong(page, 'Проходы')
+    expect(await count(page, 'Раз два три')).toBe(2)
+    await expect(collapse(page)).toBeDisabled()
+  })
+
+  test('клик сразу правее «/2р.» ставит аккорд после повтора', async ({ page }) => {
+    const b = await toggle(page).boundingBox()
+    await insertAt(page, { x: b.x + b.width + 6, y: b.y + b.height / 2 }, 'H')
+    expect(await songText(page, '0002.txt')).toMatch(/повтора \/2р\.\{H\}/)
+  })
+
+  test('многострочный повтор разворачивается в три копии', async ({ page }) => {
+    await toggle(page, '/3р.').click()
+    expect(await count(page, 'вторая строка')).toBe(3)
+  })
+})
