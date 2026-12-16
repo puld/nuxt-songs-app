@@ -41,6 +41,8 @@
                 >{{ t.ch }}</span>
                 <br v-else-if="t.kind === 'br'" />
                 <span v-else-if="t.kind === 'sep'" class="copy-sep"> </span>
+                <!-- Ремарка [поют все] — указание исполнителю, аккорд на неё не ставится -->
+                <span v-else-if="t.kind === 'remark'" class="stage-direction">{{ t.text }}</span>
                 <!-- Закрывающий маркер повтора «/2р.» — он же кнопка «развернуть по
                      проходам». У развёрнутого на его месте значок «свернуть» (стрелки
                      навстречу); перечёркнутый — нельзя, у проходов свои аккорды.
@@ -404,7 +406,7 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe')) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe, .stage-direction')) return null
   // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
   // высоте которой клик: колонка шириной по самой длинной строке, и клик
   // «в конец строки» правее неё иначе пропадал бы

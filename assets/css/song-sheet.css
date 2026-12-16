@@ -303,10 +303,18 @@
   opacity: 0.7;
 }
 
+/* Ремарка [поют все] — указание исполнителю, а не слова. Серая плашка и прямой
+   шрифт: курсив занят повтором, и серый курсив после «/2р.» читался его
+   продолжением. clone — перенесённая ремарка получает поля на каждой строке */
 .content :deep(.stage-direction) {
-  font-style: italic;
+  font-style: normal;
+  font-size: 0.8em;
   color: var(--text-secondary);
-  font-size: 0.9em;
+  background: color-mix(in srgb, var(--text-secondary) 16%, var(--bg));
+  padding: 0.15em 0.55em;
+  border-radius: 6px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 /* Табы вариантов */

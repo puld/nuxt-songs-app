@@ -211,6 +211,29 @@ test.describe('окно аккорда', () => {
 })
 
 // ---------------------------------------------------------------------------
+test.describe('ремарка [поют братья] — не место для аккорда', () => {
+  test.beforeEach(async ({ page }) => openSong(page, 'Ремарка'))
+
+  test('клик мышью по ремарке окна не открывает', async ({ page }) => {
+    await click(page, leftHalf(await charBox(page, 'поют', 1)))
+    await expect(popup(page)).toHaveCount(0)
+    expect(await songText(page, '0006.txt')).toBe(originalSong('0006.txt'))
+  })
+
+  test('касание пальцем по ремарке окна не открывает', async ({ page }) => {
+    await finger(page).tap(leftHalf(await charBox(page, 'братья', 2)))
+    await expect(popup(page)).toHaveCount(0)
+    expect(await songText(page, '0006.txt')).toBe(originalSong('0006.txt'))
+  })
+
+  test('аккорд, перенесённый на ремарку, на неё не встаёт', async ({ page }) => {
+    const pitch = await linePitch(page, 'Спаситель', 'поют')
+    await mouseDrag(page, await center(chord(page, 'F')), 0, pitch, { steps: 16 })
+    expect((await songText(page, '0006.txt')).split('\n').at(-1)).toBe('[поют братья]')
+  })
+})
+
+// ---------------------------------------------------------------------------
 test.describe('перенос мышью', () => {
   test.beforeEach(async ({ page }) => openSong(page, 'Перенос'))
 
