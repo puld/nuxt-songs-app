@@ -133,7 +133,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import SongSheet from './SongSheet.vue'
 import {
   state, currentSong, stats, canEdit, loadBundle, restoreDraft, persistNow,
@@ -142,6 +142,7 @@ import {
 } from './state.js'
 import { syncConfigFromUrl } from './sync.js'
 import { themePref, setTheme, nextTheme, THEME_LABELS, THEME_ICONS } from './theme.js'
+import { parseViewHash, viewHash } from './viewState.js'
 
 const FILE_FILTERS = [
   { key: 'all', title: 'Все' },
@@ -177,20 +178,88 @@ const phoneMain = computed(() => !state.songs.length || (showSong.value && Boole
 
 function openSong(name) {
   state.currentName = name
-  if (!showSong.value && window.matchMedia?.('(max-width: 760px)').matches) {
-    history.pushState({ editorSong: true }, '')
-  }
+  if (!showSong.value && window.matchMedia?.('(max-width: 760px)').matches) pushSongEntry()
   showSong.value = true
+}
+/** Запись экрана песни поверх записи списка — та помечена, чтобы «назад» узнавалась. */
+function pushSongEntry() {
+  history.replaceState({ ...(history.state || {}), editorList: true }, '')
+  history.pushState({ editorSong: true }, '', location.href)
 }
 function backToList() {
   if (history.state?.editorSong) history.back()
-  else showSong.value = false
+  else showList()
 }
-function onPopState() {
+function onPopState(e) {
+  // Без наших меток и с другим фрагментом — это переход по ссылке в той же
+  // вкладке (вставили адрес с другой песней), а не «назад» к списку
+  if (!e.state && location.hash !== currentHash()) {
+    applyView(parseViewHash(location.hash, filters.value.map((f) => f.key)))
+    return
+  }
+  showList()
+}
+/**
+ * Экран списка. Запись истории помечается: после перезагрузки на ней
+ * остаётся список, а не открывается песня из адреса — пустое состояние
+ * записи значит «ссылку только что открыли». Адрес у записи списка —
+ * на момент ухода с неё, песня в нём прежняя: обновляем.
+ */
+async function showList() {
   showSong.value = false
+  history.replaceState({ ...(history.state || {}), editorList: true }, '')
+  writeHash()
+  // Пока была открыта песня, список был скрыт (display: none) и потерял
+  // прокрутку — без этого открытую песню в длинном списке пришлось бы искать
+  await nextTick()
+  scrollToActive()
 }
+const scrollToActive = () => document.querySelector('.songs li.active')?.scrollIntoView({ block: 'nearest' })
 const filter = ref('all')
 const dropping = ref(false)
+
+/**
+ * Открытая песня, фильтр и поиск — во фрагменте адреса (viewState.js): у
+ * каждой вкладки свои, перезагрузка их возвращает. Пока песни не загружены,
+ * адрес не трогаем — иначе состояние из него затёрлось бы умолчаниями.
+ */
+let pendingView = null
+const currentHash = () => viewHash({ song: state.currentName, filter: filter.value, query: query.value })
+function writeHash() {
+  if (pendingView) return
+  const url = location.pathname + location.search + currentHash()
+  // replaceState, а не новая запись: каждая буква поиска стала бы шагом «назад».
+  // history.state сохраняем — в нём метка экрана песни на телефоне
+  if (url !== location.pathname + location.search + location.hash) history.replaceState(history.state, '', url)
+}
+watch(() => [state.currentName, filter.value, query.value], writeHash)
+
+/** Первая загрузка песен — применить то, что было в адресе. */
+watch(() => state.songs, (songs) => {
+  const view = pendingView
+  if (!view || !songs.length) return
+  pendingView = null
+  applyView(view)
+})
+
+/** Показать состояние из адреса; песни, которой нет в списке, — не трогать выбор. */
+async function applyView(view) {
+  const valid = filters.value.map((f) => f.key)
+  filter.value = valid.includes(view.filter) ? view.filter : 'all'
+  query.value = view.query
+  if (view.song && state.songs.some((s) => s.name === view.song)) {
+    state.currentName = view.song
+    // Телефон: песня из адреса — сразу экраном песни; запись истории под
+    // ним — список, чтобы «назад» вела к нему, а не со страницы
+    if (window.matchMedia?.('(max-width: 760px)').matches && !history.state?.editorList) {
+      if (!history.state?.editorSong) pushSongEntry()
+      showSong.value = true
+    }
+  }
+  writeHash()
+  await nextTick()
+  scrollToActive()
+}
 
 const filters = computed(() => (state.mode === 'sync' ? SYNC_FILTERS : FILE_FILTERS))
 const editable = computed(() => canEdit(currentSong.value))
@@ -274,6 +343,8 @@ function onKey(e) {
 }
 
 onMounted(() => {
+  // Фильтр проверяется при применении: до загрузки режим ещё не известен
+  pendingView = parseViewHash(location.hash, [...new Set([...FILE_FILTERS, ...SYNC_FILTERS].map((f) => f.key))])
   const config = syncConfigFromUrl()
   if (config) startSync(config)
   else if (fileMode) restoreDraft()

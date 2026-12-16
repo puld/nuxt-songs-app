@@ -1128,6 +1128,17 @@ E2E-сторожа два, и оба падают без фикса: «стре�
   голая `1fr` растягивалась по самому длинному названию. «Отменить/Вернуть» —
   значками ↶ ↷, поля листа и клетки сетки аккордов уже. У всплывашки
   `box-sizing: border-box` — иначе её поля вылезали за `max-width` по экрану
+- **Открытая песня, фильтр и поиск — во фрагменте адреса**
+  (`#song=0005.txt&filter=mine&q=…`, `tools/chord-editor/src/viewState.js`) и
+  переживают перезагрузку. Фрагмент, а не localStorage (решение
+  пользователя): у каждой вкладки своё, а общий localStorage вернул бы после
+  перезагрузки то, что записала соседняя вкладка. Адрес меняется
+  `replaceState` — иначе каждая буква поиска была бы шагом «назад»; до первой
+  загрузки песен не пишется, чтобы не затереть состояние умолчаниями. На
+  телефоне запись списка помечается `editorList`, песни — `editorSong`: по
+  меткам перезагрузка отличает «был список» от «только что открыли ссылку с
+  песней», а `popstate` без меток и с другим фрагментом — переход по
+  вставленной ссылке, а не «назад». E2E — `test/e2e-editor/view-state.spec.js`
 - **Перенос аккорда: фантом и живой предпросмотр.** Схваченный аккорд не
   перекрашивается на месте — оформление «в руке» меняло ширину зазора, и текст
   дёргался в момент захвата. Оригинал остаётся в своём кластере полупрозрачным
@@ -1349,7 +1360,7 @@ TailwindCSS расширяет цвета из CSS-переменных (`tailwi
 - Глобальные хелперы `setupTestDB()`, `cleanupTestDB()` (`test/setup.js`); моки Nuxt и fetch — в `test/helpers/`
 - Версия БД в тестах берётся из `lib/dbSchema.js` — отдельно в тестах не задаётся
 - Покрытие: `lib/**/*.js`, `composables/**/*.js`, provider v8, отчёты text/json/html
-- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordEditGesture.test.js`, `lib/chordSuggest.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `tools/chord-editor/src/theme.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
+- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordEditGesture.test.js`, `lib/chordSuggest.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `tools/chord-editor/src/theme.test.js`, `tools/chord-editor/src/viewState.test.js`, `tools/chord-editor/src/draftNotice.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
 - Модульные синглтоны сбрасываются в `beforeEach`: `resetSearchIndex()` в тестах поиска, `invalidateSongsCache()` в тестах кэша — иначе состояние течёт между тестами
 
 ### E2E (Playwright)
