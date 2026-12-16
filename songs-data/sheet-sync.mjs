@@ -13,6 +13,9 @@
  * push добавляет только песни, которых в таблице ещё нет: уже взятые в работу
  * и сданные не трогаются. Коммит первой заливки запоминается в таблице — по
  * нему мерж сверяет текст и переносит аккорды, если текст правился после.
+ *
+ * Аккорды в таблице — в немецкой записи (`notation=de` в шапке выгрузки),
+ * в английскую их переводит `songs:merge`.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -66,7 +69,7 @@ try {
     const result = await call('export')
     const out = resolve(rest.find((a) => !a.startsWith('--')) || join(ROOT, 'tmp', 'songs-sheet.txt'))
     mkdirSync(dirname(out), { recursive: true })
-    writeFileSync(out, serializeBundle(result.songs.map(({ name, text }) => ({ name, text })), { base: result.base || undefined, chords: 'sheet' }))
+    writeFileSync(out, serializeBundle(result.songs.map(({ name, text }) => ({ name, text })), { base: result.base || undefined, chords: 'sheet', notation: 'de' }))
     const authors = {}
     for (const s of result.songs) authors[s.assignee] = (authors[s.assignee] || 0) + 1
     console.log(`Сданных песен: ${result.songs.length} → ${relative(process.cwd(), out)}`)

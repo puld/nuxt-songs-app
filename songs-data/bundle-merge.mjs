@@ -13,6 +13,9 @@
  *   realign  — текст правился после упаковки, аккорды перенесены выравниванием
  *   conflict — файл не трогается, причина в отчёте
  *
+ * Аккорды в немецкой записи (таблица, редактор — см. `bundleNotation`)
+ * переводятся в английскую, как в файлах песен: `B` → `Bb`, `H` → `B`.
+ *
  * Записанные файлы сразу проверяет линтер. Код возврата 1 — если есть
  * конфликты или линтер нашёл ошибки: записанное при этом остаётся, git diff
  * показывает всё, а откат — `git checkout -- songs-data/songs`.
@@ -21,7 +24,8 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseBundle, planSongMerge, withEolOf } from '../lib/songsBundle.js'
+import { bundleNotation, parseBundle, planSongMerge, withEolOf } from '../lib/songsBundle.js'
+import { textToEnglish } from '../lib/chordNotation.js'
 
 const DATA_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(DATA_DIR, '..')
@@ -40,7 +44,11 @@ if (!parsed.ok) {
   console.error(parsed.error)
   process.exit(1)
 }
-const { header, songs } = parsed
+const { header } = parsed
+const notation = bundleNotation(header)
+const songs = notation === 'de'
+  ? parsed.songs.map((song) => ({ ...song, text: textToEnglish(song.text) }))
+  : parsed.songs
 
 /** Исходный коммит пригоден для сверки, только если упаковка шла с чистого дерева. */
 function usableBase() {
@@ -87,6 +95,7 @@ for (const { name, text } of songs) {
 
 const n = (key) => results[key].length
 console.log(`Бандл: ${songs.length} песен, коммит упаковки ${header.base ?? '—'}${baseState.ok ? '' : ` (сверка с ним недоступна: ${baseState.why})`}`)
+console.log(`  нотация аккордов: ${notation === 'de' ? 'немецкая (B → Bb, H → B)' : 'английская, как в файлах'}`)
 console.log(`  размечено и записано:    ${n('replace')}${dryRun ? ' (dry-run, не записано)' : ''}`)
 console.log(`  перенесено на новый текст: ${n('realign')}${dryRun ? ' (dry-run, не записано)' : ''}`)
 console.log(`  уже совпадает:           ${n('same')}`)

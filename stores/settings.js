@@ -23,9 +23,31 @@ function migrateHideChordBass() {
     }
 }
 
+/**
+ * Одноразовое включение немецкой нотации (1.18.2). Сборник размечают по-немецки
+ * (`B` — си-бемоль, `H` — си), и по умолчанию нотация включена. Но
+ * `useStorage` записывает значение по умолчанию в localStorage при первом
+ * чтении, поэтому у всех, кто уже открывал приложение, лежит `false` —
+ * смена умолчания до них не дошла бы. Метка `germanNotationDefault` отмечает,
+ * что включение состоялось: дальше выбор пользователя не трогается.
+ */
+export const GERMAN_NOTATION_MIGRATED = 'germanNotationDefault'
+
+function migrateGermanNotation() {
+    if (typeof localStorage === 'undefined') return
+    try {
+        if (localStorage.getItem(GERMAN_NOTATION_MIGRATED) !== null) return
+        localStorage.setItem('germanNotation', 'true')
+        localStorage.setItem(GERMAN_NOTATION_MIGRATED, '1')
+    } catch {
+        // localStorage недоступен — см. migrateHideChordBass
+    }
+}
+
 export const useSettingsStore = defineStore('settings', {
     state: () => {
         migrateHideChordBass()
+        migrateGermanNotation()
         return {
             fontSize: useStorage('fontSize', 'medium'), // 'small', 'medium', 'large'
             showChords: useStorage('showChords', false),
@@ -43,8 +65,9 @@ export const useSettingsStore = defineStore('settings', {
             forceSharp: useStorage('forceSharp', false),
             // Немецкая (H) нотация: «си» — H, «си-бемоль» — B без знака. Не вариант
             // диезов/бемолей, а замена буквы для двух конкретных ступеней —
-            // конвенция сольфеджио в СНГ, отличная от английской (B = си)
-            germanNotation: useStorage('germanNotation', false),
+            // конвенция сольфеджио в СНГ, отличная от английской (B = си).
+            // Включена по умолчанию: так думают те, кто размечает сборник
+            germanNotation: useStorage('germanNotation', true),
             keepScreenOn: useStorage('keepScreenOn', true),
             songsEtag: useStorage('songsEtag', ''),
             // Версия базы песен из корня songs.json — по ней ссылка на подборку

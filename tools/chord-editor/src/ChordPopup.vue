@@ -4,7 +4,7 @@
 
     <div v-if="suggestions.length" class="section first">
       <div class="caption">В этой песне</div>
-      <!-- Та же сетка из 12 колонок, что и ниже: кнопки встают ровно в столбцы;
+      <!-- Та же сетка из 13 колонок, что и ниже: кнопки встают ровно в столбцы;
            длинное имя (G/B, F#m7) занимает две-три колонки, а не обрезается -->
       <div class="chips">
         <button
@@ -18,8 +18,16 @@
     </div>
 
     <div class="section" :class="{ first: !suggestions.length }">
-      <!-- 12 равных колонок: строка — мажор, минор, септаккорд от каждого корня -->
+      <!-- 13 равных колонок: строка — мажор, минор, септаккорд от каждого корня.
+           Над ними подписи нот; си-бемоль — одна подпись на две колонки (A# и B) -->
       <div class="grid">
+        <span
+          v-for="col in COLUMNS"
+          :key="col.note"
+          class="note-name"
+          :class="{ black: col.black }"
+          :style="{ gridColumn: `span ${col.roots.length}` }"
+        >{{ col.note }}</span>
         <template v-for="kind in KINDS" :key="kind.suffix">
           <button
             v-for="root in ROOTS"
@@ -68,8 +76,8 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, nextTick } from 'vue'
-import { parseChord } from '../../../lib/transpose.js'
-import { GRID_ROOTS } from '../../../lib/chordSuggest.js'
+import { GRID_COLUMNS, GRID_ROOTS } from '../../../lib/chordSuggest.js'
+import { parseGermanChord } from '../../../lib/chordNotation.js'
 
 const props = defineProps({
   mode: { type: String, default: 'insert' },
@@ -86,7 +94,9 @@ const props = defineProps({
 })
 const emit = defineEmits(['change', 'remove', 'add-after', 'close'])
 
-// Корни сетки — общие с подсветкой тональности (lib/chordSuggest.js), диезами
+// Корни сетки — общие с подсветкой тональности (lib/chordSuggest.js), в
+// немецкой записи: B — си-бемоль, H — си
+const COLUMNS = GRID_COLUMNS
 const ROOTS = GRID_ROOTS
 const KINDS = [{ suffix: '' }, { suffix: 'm' }, { suffix: '7' }]
 
@@ -97,7 +107,8 @@ const value = ref(props.initial?.text ?? '')
 const inline = ref(props.initial?.inline ?? false)
 const input = ref(null)
 
-const valid = computed(() => Boolean(parseChord(value.value.trim())))
+// Ввод — в немецкой записи, как и всё в редакторе: H7 — аккорд, а не опечатка
+const valid = computed(() => Boolean(parseGermanChord(value.value)))
 const diatonic = computed(() => new Set(props.diatonicChords))
 
 // Кнопки «Сохранить» нет: каждое изменение поля и галочки уходит сразу.
@@ -174,12 +185,12 @@ html.dark .popup .chord-input.unknown { background: color-mix(in srgb, #eab308 2
 .hint { margin-top: 0.25rem; color: var(--text-secondary); font-size: 0.8rem; }
 .section { margin-top: 0.6rem; }
 .caption { color: var(--text-secondary); margin-bottom: 0.25rem; }
-/* Обе сетки — 12 равных колонок с одним зазором: кнопки одной ширины и
-   стоят столбцами */
+/* Обе сетки — 13 равных колонок с одним зазором: кнопки одной ширины и
+   стоят столбцами (си-бемоль — две колонки, A# и B) */
 .chips,
 .grid {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(13, minmax(0, 1fr));
   gap: 2px;
 }
 .chips { grid-auto-flow: dense; }
@@ -201,6 +212,33 @@ button.danger { color: var(--danger); }
    виду аккорда (C, Cm, C7), а место отдано размеру клеток */
 
 .cell { width: 100%; padding: 0.3rem 0; font-size: 0.95rem; }
+/* Подпись ноты над колонкой: мелко и приглушённо — это справка, а не кнопка.
+   На телефоне колонка ~27px, и «соль♯» в 0.7rem обрезалась — шрифт
+   уменьшается вместе с окном */
+.note-name {
+  text-align: center;
+  font-size: min(0.7rem, 2.4vw);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  padding: 0.1rem 0 0.15rem;
+  white-space: nowrap;
+  overflow: hidden;
+  /* Ряд подписей — клавиатура фортепиано: белые ноты на белых клавишах,
+     диезы и си-бемоль на чёрных. Цвета зашиты сознательно, вопреки правилу
+     темы: клавиши чёрно-белые в любой теме, иначе в тёмной они бы
+     перевернулись */
+  color: #222;
+  background: #fafafa;
+  /* Контур — тенью, а не рамкой: рамка съедала 2px, и на телефоне
+     «соль♯» не помещалась */
+  box-shadow: inset 0 0 0 1px #c8c8c8;
+  border-radius: 0 0 4px 4px;
+}
+.note-name.black {
+  color: #f5f5f5;
+  background: #222;
+  box-shadow: none;
+}
 .cell.diatonic { background: color-mix(in srgb, var(--primary) 18%, var(--bg)); }
 .special { color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
 /* Как это выглядит на листе: аккорд цветом аккордов прямо в слове */

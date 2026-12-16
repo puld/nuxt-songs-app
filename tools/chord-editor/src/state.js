@@ -13,7 +13,8 @@
  *          результат сдаётся в таблицу по одной песне.
  */
 import { reactive, computed } from 'vue'
-import { parseBundle, serializeBundle, hasChordMarkup } from '../../../lib/songsBundle.js'
+import { parseBundle, serializeBundle, hasChordMarkup, bundleNotation } from '../../../lib/songsBundle.js'
+import { textToGerman } from '../../../lib/chordNotation.js'
 import { loadDraft, saveDraft, clearDraft, FILE_DRAFT } from './persist.js'
 import { staleReason, staleDraftNotice } from './draftNotice.js'
 import { syncCall } from './sync.js'
@@ -134,7 +135,12 @@ export function loadBundle(raw, edits = {}) {
   state.error = ''
   state.bundleRaw = raw
   state.header = parsed.header
-  state.songs = parsed.songs.map(toSong)
+  // Редактор пишет по-немецки (B — си-бемоль, H — си). Разметка, взятая из
+  // файлов песен как есть, — английская, её переводим при открытии
+  const german = bundleNotation(parsed.header) === 'en'
+    ? parsed.songs.map((song) => ({ ...song, text: textToGerman(song.text) }))
+    : parsed.songs
+  state.songs = german.map(toSong)
   for (const song of state.songs) {
     if (typeof edits[song.name] === 'string') setText(song, edits[song.name])
   }
@@ -158,7 +164,7 @@ export function exportBundle() {
   const { base, songsVersion, chords, dirty } = state.header || {}
   return serializeBundle(
     state.songs.map(({ name, text }) => ({ name, text })),
-    { base, songsVersion: songsVersion ?? undefined, chords, dirty },
+    { base, songsVersion: songsVersion ?? undefined, chords, notation: 'de', dirty },
   )
 }
 
