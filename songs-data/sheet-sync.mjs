@@ -2,13 +2,15 @@
 /**
  * Обмен с Google Таблицей редактора аккордов (см. tools/chord-editor/SYNC.md).
  *
- *   CHORD_SYNC_URL=… CHORD_SYNC_KEY=… npm run songs:sheet-push   # залить песни (без аккордов)
- *   CHORD_SYNC_URL=… CHORD_SYNC_KEY=… npm run songs:sheet-pull   # сданные → tmp/songs-sheet.txt
- *   npm run songs:merge -- tmp/songs-sheet.txt                     # дальше — обычный мерж
+ *   npm run songs:sheet-push   # залить песни (без аккордов)
+ *   npm run songs:sheet-pull   # сданные → tmp/songs-sheet.txt
+ *   npm run songs:merge -- tmp/songs-sheet.txt   # дальше — обычный мерж
  *
  * `CHORD_SYNC_URL` — адрес веб-приложения Apps Script (…/exec) или мок-сервера,
- * `CHORD_SYNC_KEY` — ключ с ролью admin из листа users. Через окружение, а
+ * `CHORD_SYNC_KEY` — ключ с ролью admin из листа users. Берутся из окружения,
+ * иначе из tools/chord-editor/apps-script/.deploy/sync.env (sync-config.mjs) —
  * не аргументом: ключ не должен оседать в истории команд и в репозитории.
+ * Значения не печатаются.
  *
  * push добавляет только песни, которых в таблице ещё нет: уже взятые в работу
  * и сданные не трогаются. Коммит первой заливки запоминается в таблице — по
@@ -22,18 +24,23 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { serializeBundle, stripFileChords } from '../lib/songsBundle.js'
+import { resolveSyncConfig, readSyncEnvFile, SYNC_ENV_FILE } from './sync-config.mjs'
 
 const DATA_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(DATA_DIR, '..')
 const SONGS_DIR = join(DATA_DIR, 'songs')
 
 const [command, ...rest] = process.argv.slice(2)
-const url = process.env.CHORD_SYNC_URL
-const key = process.env.CHORD_SYNC_KEY
-if (!['push', 'pull'].includes(command) || !url || !key) {
-  console.error('Использование: CHORD_SYNC_URL=… CHORD_SYNC_KEY=… node songs-data/sheet-sync.mjs push|pull')
+if (!['push', 'pull'].includes(command)) {
+  console.error('Использование: node songs-data/sheet-sync.mjs push|pull')
   process.exit(1)
 }
+const config = resolveSyncConfig(process.env, () => readSyncEnvFile(join(ROOT, SYNC_ENV_FILE)))
+if (config.error) {
+  console.error(config.error)
+  process.exit(1)
+}
+const { url, key } = config
 
 async function call(action, payload = {}) {
   const response = await fetch(url, {

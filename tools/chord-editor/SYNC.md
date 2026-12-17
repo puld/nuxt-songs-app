@@ -41,11 +41,23 @@
    Вместо ручной вставки можно залить код через `clasp` (`npx @google/clasp`):
    данные развёртывания лежат в `apps-script/.deploy/` (вне git).
    Обновление без смены адреса — `clasp push`, затем `clasp deploy -i <deploymentId>`.
-5. **Залейте песни** (из репозитория, с чистым `songs-data/songs/`):
+5. **Сохраните адрес и ключ** в `apps-script/.deploy/sync.env` (каталог вне
+   git) — своим редактором, чтобы ключ не попал в историю терминала:
+
+   ```
+   CHORD_SYNC_URL=https://script.google.com/macros/s/…/exec
+   CHORD_SYNC_KEY=ключ-админа
+   ```
+
+   и `chmod 600` на этот файл. Скрипты `songs:sheet-push` и `songs:sheet-pull`
+   берут значения оттуда (`songs-data/sync-config.mjs`), если не заданы
+   переменные `CHORD_SYNC_URL` / `CHORD_SYNC_KEY` — те главнее, ими удобно
+   разово сходить в мок. Значения не печатаются; агенту чтение файла запрещено
+   в `.claude/settings.local.json`.
+6. **Залейте песни** (из репозитория, с чистым `songs-data/songs/`):
 
    ```bash
-   CHORD_SYNC_URL='https://script.google.com/macros/s/…/exec' \
-   CHORD_SYNC_KEY='ключ-админа' npm run songs:sheet-push
+   npm run songs:sheet-push
    ```
 
    Заливаются тексты без аккордов; уже залитые песни не трогаются, коммит
@@ -100,7 +112,7 @@ https://puld.github.io/songs-chord-editor/?sync=<URL веб-приложения
 ## Забрать сданное
 
 ```bash
-CHORD_SYNC_URL='…/exec' CHORD_SYNC_KEY='ключ-админа' npm run songs:sheet-pull
+npm run songs:sheet-pull                                # адрес и ключ — из .deploy/sync.env
 npm run songs:merge -- tmp/songs-sheet.txt --dry-run   # посмотреть
 npm run songs:merge -- tmp/songs-sheet.txt             # записать + линтер
 ```
