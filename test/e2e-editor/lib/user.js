@@ -47,6 +47,24 @@ export async function savedFile(page) {
 export async function openSong(page, title) {
   await page.locator('aside li').filter({ hasText: title }).first().click()
   await expect(page.locator('main h1')).toContainText(title)
+  await sheetSettled(page)
+}
+
+/**
+ * Дождаться, пока лист перестанет двигаться. На телефоне при переходе от
+ * списка к песне лист в первом кадре ещё узкий и встаёт на место кадром позже
+ * (в Chromium 160 — на 11px вбок): буква, измеренная сразу, через миг уже не там,
+ * и палец промахивался на одну границу.
+ */
+export async function sheetSettled(page) {
+  await page.waitForFunction(() => new Promise((resolve) => {
+    const box = () => {
+      const r = document.querySelector('main .song-sheet')?.getBoundingClientRect()
+      return r ? `${r.x}|${r.y}|${r.width}` : ''
+    }
+    const a = box()
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(a !== '' && a === box())))
+  }), null, { polling: 50 })
 }
 
 /**
