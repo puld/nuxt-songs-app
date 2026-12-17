@@ -609,7 +609,11 @@ const caretStyle = computed(() => caret.value && {
 })
 
 function onHover(e) {
-  if (props.readonly || e.pointerType === 'touch') return
+  if (props.readonly) {
+    caret.value = null
+    return
+  }
+  if (e.pointerType === 'touch') return
   if (popup.value || drag.value || placing.value || touch) return
   if (e.target.closest?.('[data-chord]')) {
     caret.value = null
@@ -617,6 +621,17 @@ function onHover(e) {
   }
   caret.value = hitTest(e.clientX, e.clientY)
 }
+
+/**
+ * Песня стала «только просмотр» (сдана, отдана, отозвана): каретка и окно
+ * аккорда, оставшиеся от правки, снимаются сразу. Раньше их снимал только
+ * случайный уход мыши с листа — без него каретка висела после сдачи.
+ */
+watch(() => props.readonly, (ro) => {
+  if (!ro) return
+  if (popup.value) closePopup()
+  caret.value = null
+})
 
 function onLeave() {
   if (!drag.value && !placing.value && !popup.value) caret.value = null
