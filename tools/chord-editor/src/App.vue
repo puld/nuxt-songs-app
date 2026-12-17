@@ -34,9 +34,12 @@
             <template v-if="state.mode === 'sync'">
               <span v-if="s.status === 'claimed' && s.mine" class="mark mine" title="У вас в работе">✎</span>
               <span v-else-if="s.status === 'claimed'" class="mark taken" :title="`В работе: ${s.assignee}`">{{ initials(s.assignee) }}</span>
-              <!-- Сданная — галочка и кто сдал последним, как у песни в работе -->
+              <!-- Сданная — галочка (книжка, если уже в песеннике) и кто сдал последним -->
               <template v-else-if="s.status === 'submitted'">
-                <span class="mark done" :title="`Сдана: ${s.assignee}`">✓</span>
+                <span v-if="published(s)" class="mark done published" :title="`В песеннике · сдана: ${s.assignee}`">
+                  <svg viewBox="0 0 24 24" aria-label="В песеннике"><path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z" /><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z" /></svg>
+                </span>
+                <span v-else class="mark done" :title="`Сдана: ${s.assignee}${published(s) === false ? ' · ждёт выгрузки в песенник' : ''}`">✓</span>
                 <span class="mark taken" :title="`Сдана: ${s.assignee}`">{{ initials(s.assignee) }}</span>
               </template>
             </template>
@@ -49,7 +52,7 @@
       <div class="sidebar-foot">
         <div v-if="state.songs.length" class="progress">
           <template v-if="state.mode === 'sync'">
-            Сдано: {{ stats.submitted }} из {{ stats.total }} · у вас в работе: {{ stats.mine }}
+            Сдано: {{ stats.submitted }} из {{ stats.total }}<template v-if="state.songbook"> · в песеннике: {{ stats.published }}</template> · у вас в работе: {{ stats.mine }}
           </template>
           <template v-else>
             С аккордами: {{ stats.withChords }} из {{ stats.total }} · изменено: {{ stats.edited }}
@@ -142,7 +145,7 @@ import SongSheet from './SongSheet.vue'
 import {
   state, currentSong, stats, canEdit, loadBundle, restoreDraft, persistNow,
   setSongText, undo, redo, canUndo, canRedo, exportBundle,
-  startSync, claimSong, releaseSong, submitSong,
+  startSync, claimSong, releaseSong, submitSong, published,
 } from './state.js'
 import { syncConfigFromUrl } from './sync.js'
 import { themePref, setTheme, nextTheme, THEME_LABELS, THEME_ICONS } from './theme.js'
@@ -159,6 +162,8 @@ const SYNC_FILTERS = [
   { key: 'free', title: 'Свободные' },
   { key: 'mine', title: 'Мои' },
   { key: 'submitted', title: 'Сданные' },
+  // Сданные, чьих аккордов нет в опубликованном песеннике: их пора забирать
+  { key: 'pending', title: 'Ждут выгрузки' },
 ]
 
 /**
@@ -278,6 +283,7 @@ const visibleSongs = computed(() => {
       case 'free': if (s.status !== 'free') return false; break
       case 'mine': if (!s.mine) return false; break
       case 'submitted': if (s.status !== 'submitted') return false; break
+      case 'pending': if (published(s) !== false) return false; break
     }
     if (!q) return true
     return /^\d+$/.test(q) ? String(s.number).startsWith(q) : s.title.toLowerCase().includes(q)
@@ -296,7 +302,8 @@ function onClaim(s) {
 function statusText(s) {
   if (s.status === 'free') return 'Свободна'
   if (s.status === 'claimed') return s.mine ? 'У вас в работе' : `В работе: ${s.assignee}`
-  return s.mine ? 'Сдана вами' : `Сдана: ${s.assignee}`
+  const where = { true: ' · в песеннике', false: ' · ждёт выгрузки' }[published(s)] || ''
+  return (s.mine ? 'Сдана вами' : `Сдана: ${s.assignee}`) + where
 }
 
 function readonlyReason(s) {
@@ -451,6 +458,16 @@ html.dark { color-scheme: dark; }
 .songs li.active .num { color: inherit; }
 .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mark.done { color: #16a34a; }
+.mark.published svg {
+  width: 0.95em;
+  height: 0.95em;
+  vertical-align: -0.12em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .mark.mine { color: var(--primary); }
 .mark.taken {
   font-size: 0.65rem;

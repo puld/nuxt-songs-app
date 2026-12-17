@@ -12,12 +12,13 @@
  *   sync — песни из таблицы; править можно только взятую в работу песню,
  *          результат сдаётся в таблицу по одной песне.
  */
-import { reactive, computed } from 'vue'
+import { reactive, computed, markRaw } from 'vue'
 import { parseBundle, serializeBundle, hasChordMarkup, bundleNotation } from '../../../lib/songsBundle.js'
 import { textToGerman } from '../../../lib/chordNotation.js'
 import { loadDraft, saveDraft, clearDraft, FILE_DRAFT } from './persist.js'
 import { staleReason, staleDraftNotice } from './draftNotice.js'
 import { syncCall } from './sync.js'
+import { inSongbook, loadSongbookIndex, songbookUrlFromUrl } from './songbook.js'
 
 const TITLE_RE = /^#(\d+)\s+(.*)$/
 const HISTORY_LIMIT = 200
@@ -39,6 +40,11 @@ export const state = reactive({
   savedAt: null,
   /** Режим синхронизации: { url, key, me: { name, role }, busy, refreshedAt } */
   sync: null,
+  /**
+   * Опубликованный песенник: Map «номер → разметка» (songbook.js) или null,
+   * пока не загружен или не загрузился — тогда меток «в песеннике» нет.
+   */
+  songbook: null,
 })
 
 export const currentSong = computed(() => state.songs.find((s) => s.name === state.currentName) || null)
@@ -55,7 +61,18 @@ export const stats = computed(() => ({
   edited: state.songs.filter((s) => s.text !== s.original).length,
   mine: state.songs.filter((s) => s.mine && s.status === 'claimed').length,
   submitted: state.songs.filter((s) => s.status === 'submitted').length,
+  published: state.songs.filter((s) => published(s)).length,
 }))
+
+/**
+ * Сданная песня уже в песеннике: true / false («ждёт выгрузки»); null — не
+ * сдана или песенник не загружен. Сверяется сданный текст (`original`), а не
+ * правки в редакторе.
+ */
+export function published(song) {
+  if (song?.status !== 'submitted') return null
+  return inSongbook(state.songbook, song.number, song.original)
+}
 
 function titleOf(text) {
   const m = text.split('\n', 1)[0].match(TITLE_RE)
@@ -250,6 +267,11 @@ let refreshTimer = null
 export async function startSync(config) {
   state.mode = 'sync'
   state.sync = { ...config, me: null, busy: false, refreshedAt: null }
+  // Параллельно со списком и без ожидания: песенник — 3 МБ, а метки не
+  // нужны, чтобы начать работу. markRaw — 1500 строк незачем делать реактивными
+  loadSongbookIndex(songbookUrlFromUrl(location.search)).then((index) => {
+    state.songbook = index ? markRaw(index) : null
+  })
   await withBusy(async () => {
     const data = await syncCall(config, 'list')
     state.sync.me = data.me
