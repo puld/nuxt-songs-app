@@ -161,4 +161,25 @@ test.describe('Настройки аккордов (/settings/chords)', () => {
 
     await expect(page.locator(s.settings.simplifyChordsToggle).locator('input')).toBeChecked()
   })
+
+  // Немецкая нотация включена по умолчанию с 1.18.2. У открывавших приложение
+  // раньше useStorage уже записал `false` — его включаем один раз, а
+  // выключенную после этого пользователем больше не трогаем.
+  test('немецкая нотация включается один раз и у тех, у кого была выключена', async ({ page }) => {
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('seeded')) return
+      sessionStorage.setItem('seeded', '1')
+      window.localStorage.setItem('devMode', 'true')
+      window.localStorage.setItem('showChords', 'true')
+      window.localStorage.setItem('germanNotation', 'false')
+    })
+    await page.goto('/settings/chords')
+    const german = page.locator(s.settings.germanNotationToggle).locator('input')
+    await expect(german).toBeChecked()
+
+    await page.locator(s.settings.germanNotationToggle).click()
+    await expect(german).not.toBeChecked()
+    await page.reload()
+    await expect(german).not.toBeChecked()
+  })
 })

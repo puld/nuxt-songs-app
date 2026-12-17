@@ -99,7 +99,7 @@ journeys/ (сквозные сценарии). Остальные — специ
 | C29 | ⬜ | Включение аккордов → видны `.chord` | `.chord` присутствует, цвет `var(--chord-color)` |
 | C30 | ⬜ | Маркеры повторов `.repeat` отображаются | `span.repeat` в контенте |
 | C31 | ⬜ | Размер шрифта small/medium/large применяется | `font-size` контента = 15/20/25px |
-| C32 | ⬜ | Ремарки `[текст]` → `.stage-direction` курсивом | `span.stage-direction` |
+| C32 | ⬜ | Ремарки `[текст]` → `.stage-direction` серой плашкой, прямым шрифтом | `span.stage-direction` |
 
 ## D. Настройки (`/settings`)
 

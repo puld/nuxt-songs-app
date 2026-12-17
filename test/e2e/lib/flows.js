@@ -57,6 +57,9 @@ export async function enableChords(page, { simplifyChords = false, collapseRepea
     window.localStorage.setItem('collapseRepeats', String(collapse))
     window.localStorage.setItem('forceSharp', String(sharp))
     window.localStorage.setItem('germanNotation', String(german))
+    // Одноразовое включение немецкой нотации уже прошло — иначе оно
+    // перебило бы значение, заданное тестом
+    window.localStorage.setItem('germanNotationDefault', '1')
   }, [simplifyChords, collapseRepeats, forceSharp, germanNotation])
 }
 

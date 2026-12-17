@@ -1,6 +1,6 @@
 {
   "name": "nuxt-songs-app",
-  "version": "1.18.0",
+  "version": "1.19.1",
   "private": true,
   "scripts": {
     "dev": "npm run songs:parse && nuxt dev",
@@ -14,12 +14,21 @@
     "songs:parse": "node songs-data/parse.js",
     "songs:convert": "node songs-data/convert.js",
     "songs:chord-candidates": "node songs-data/chord-passing-candidates.js",
+    "songs:pack": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON songs-data/bundle-pack.mjs",
+    "songs:merge": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON songs-data/bundle-merge.mjs",
+    "chord-editor:dev": "npm --prefix tools/chord-editor run dev",
+    "chord-editor:build": "npm --prefix tools/chord-editor run build",
+    "chord-editor:publish": "npm run chord-editor:build && node tools/chord-editor/publish.mjs",
+    "chord-editor:mock-sync": "npm --prefix tools/chord-editor run mock-sync",
+    "songs:sheet-push": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON songs-data/sheet-sync.mjs push",
+    "songs:sheet-pull": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON songs-data/sheet-sync.mjs pull",
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:editor": "playwright test --config playwright.editor.config.js",
     "prepare": "husky"
   },
   "dependencies": {
@@ -43,7 +52,7 @@
     "@vue/test-utils": "^2.4.6",
     "autoprefixer": "^10.4.21",
     "fake-indexeddb": "^6.2.5",
-    "happy-dom": "^20.6.1",
+    "happy-dom": "^21.0.4",
     "husky": "^9.1.7",
     "lunr-languages": "^1.14.0",
     "postcss": "^8.5.3",
