@@ -15,7 +15,7 @@
  */
 import { test, expect } from '@playwright/test'
 import {
-  openEditor, openSong, charBox, leftHalf, rightHalf, above, chord, center, click,
+  openEditor, openBundle, openSong, charBox, leftHalf, rightHalf, above, chord, center, click,
   mouseDrag, finger, popup, chordInput, insertAt, songText, originalSong,
   pixelsToMove, oldPlaceShown, linePitch, scrollLineTo, lineBox, caretOnSheet, overlaps, realFinger,
 } from './lib/user.js'
@@ -199,6 +199,64 @@ test.describe('окно аккорда', () => {
     await click(page, await center(chord(page, 'G')))
     await page.getByRole('button', { name: 'Удалить' }).click()
     expect(await songText(page)).toContain('Боже, слышать')
+  })
+
+  // Кружок «✕» у самого аккорда: на телефоне до «Удалить» внизу окна далеко
+  const removeBtn = (page) => page.getByRole('button', { name: 'Снять аккорд' })
+
+  test('кружок «✕» над аккордом снимает его', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    await click(page, await center(chord(page, 'C')))
+    await removeBtn(page).click()
+    await expect(popup(page)).toHaveCount(0)
+    const text = await songText(page)
+    expect(text).toContain('сло{D}во')
+    expect(text).not.toContain('{C}')
+  })
+
+  test('кружок «✕» стоит у своей надписи, не на соседях и не под окном', async ({ page }) => {
+    await openSong(page, 'Перенос')
+    for (const name of ['G', 'C', 'D', 'Am']) {
+      await click(page, await center(chord(page, name)))
+      const btn = await removeBtn(page).boundingBox()
+      const own = await chord(page, name).boundingBox()
+      // Рядом со своей надписью — по горизонтали над ней или сразу справа
+      expect(btn.x).toBeLessThan(own.x + own.width + 40)
+      expect(btn.x + btn.width).toBeGreaterThan(own.x - 4)
+      for (const other of ['G', 'C', 'D', 'Am'].filter((n) => n !== name)) {
+        expect(overlaps(btn, await chord(page, other).boundingBox())).toBe(false)
+      }
+      // Ничто его не закрывает: в центре кружка — он сам
+      const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute('aria-label'), { x: btn.x + btn.width / 2, y: btn.y + btn.height / 2 })
+      expect(hit).toBe('Снять аккорд')
+      await page.keyboard.press('Escape')
+    }
+  })
+
+  test('кружок «✕» в плотной первой строке на телефоне не закрывает соседей', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 760 })
+    const song = '#9 Плотная\n\n1. {Am}Мама {G}мы{F}ла {C}ра{G}му,\n{Dm}Папа {E}пи{Am}лит {E7}до{Am}ску'
+    await openBundle(page, `#@bundle v=1 base=e2e songs-version=1 chords=stripped notation=de\n#@song 0009.txt\n${song}\n`)
+    await openSong(page, 'Плотная')
+    const labels = page.locator('main .chord-label')
+    const count = await labels.count()
+    for (let i = 0; i < count; i++) {
+      await click(page, await center(labels.nth(i)))
+      const btn = await removeBtn(page).boundingBox()
+      for (let j = 0; j < count; j++) {
+        if (j !== i) expect(overlaps(btn, await labels.nth(j).boundingBox()), `аккорд ${i}: кружок на надписи ${j}`).toBe(false)
+      }
+      const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute('aria-label'), { x: btn.x + btn.width / 2, y: btn.y + btn.height / 2 })
+      expect(hit, `аккорд ${i}: кружок закрыт`).toBe('Снять аккорд')
+      await page.keyboard.press('Escape')
+    }
+  })
+
+  test('у нового аккорда кружка «✕» нет — снимать нечего', async ({ page }) => {
+    await openSong(page, 'Пустая')
+    await click(page, leftHalf(await charBox(page, 'Совсем', 0)))
+    await expect(popup(page)).toBeVisible()
+    await expect(removeBtn(page)).toHaveCount(0)
   })
 
   test('клик мимо окна закрывает его, набранное остаётся', async ({ page }) => {

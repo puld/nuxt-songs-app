@@ -148,6 +148,18 @@
       </div>
     </div>
 
+    <!-- Удаление прямо у аккорда: до «Удалить» во всплывашке на телефоне
+         тянуться через всю сетку (решение пользователя, вариант 2 — кружок над
+         надписью; «Удалить» во всплывашке остаётся) -->
+    <button
+      v-if="removeAt"
+      class="chord-remove"
+      :style="{ left: `${removeAt.x}px`, top: `${removeAt.y}px` }"
+      aria-label="Снять аккорд"
+      title="Снять аккорд"
+      @pointerdown.stop.prevent
+      @click="onRemove"
+    >✕</button>
     <ChordPopup
       v-if="popup"
       :key="popup.key"
@@ -510,7 +522,7 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe, .stage-direction, .modulation-line, .modulation-add')) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .chord-remove, .variant-tabs, .loupe, .stage-direction, .modulation-line, .modulation-add')) return null
   // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
   // высоте которой клик: колонка шириной по самой длинной строке, и клик
   // «в конец строки» правее неё иначе пропадал бы
@@ -1161,7 +1173,53 @@ function placePopup({ scroll = false } = {}) {
   const width = el.offsetWidth
   const x = Math.max(8, Math.min(point.clientX - 24, window.innerWidth - width - 8))
   if (x !== p.x || at.y !== p.y) popup.value = { ...p, x, y: at.y }
+  // Кружок «✕» — после того, как окно встало: он обходит окно
+  nextTick(placeRemove)
 }
+
+/**
+ * Кружок «✕» у надписи открытого аккорда (центр кнопки, координаты окна).
+ * Место — первое свободное из «сверху, справа, слева, снизу»: видно на экране,
+ * не под окном аккорда и не на чужой надписи. Сверху — привычнее всего, но в
+ * плотной строке справа и слева стоят соседи, а над первой строкой — шапка.
+ */
+const removeAt = ref(null)
+const REMOVE_SIZE = 24
+function placeRemove() {
+  const p = popup.value
+  const label = p && p.mode === 'edit' && p.id != null && sheet.value?.querySelector('.chord-label.selected, .selected')
+  if (!label) { removeAt.value = null; return }
+  const r = label.getBoundingClientRect()
+  const scroller = scrollerOf(host.value)
+  const page = scroller === document.scrollingElement || scroller === document.documentElement
+  let viewTop = page ? 0 : scroller.getBoundingClientRect().top
+  if (!page) {
+    for (const child of scroller.children) {
+      if (getComputedStyle(child).position === 'sticky') viewTop = Math.max(viewTop, child.getBoundingClientRect().bottom)
+    }
+  }
+  const viewBottom = window.visualViewport?.height ?? window.innerHeight
+  const pop = host.value?.querySelector('.popup')?.getBoundingClientRect()
+  const others = [...sheet.value.querySelectorAll('.chord-label')]
+    .filter((el) => el !== label)
+    .map((el) => el.getBoundingClientRect())
+  const half = REMOVE_SIZE / 2
+  const gap = 4
+  const midY = r.top + r.height / 2
+  const candidates = [
+    { x: r.left + r.width / 2, y: r.top - half - gap },
+    { x: r.right + half + gap, y: midY },
+    { x: r.left - half - gap, y: midY },
+    { x: r.left + r.width / 2, y: r.bottom + half + gap },
+  ]
+  const hits = (c, q) => q.left < c.x + half && q.right > c.x - half && q.top < c.y + half && q.bottom > c.y - half
+  const free = (c) => c.y - half >= viewTop && c.y + half <= viewBottom
+    && c.x - half >= 0 && c.x + half <= window.innerWidth
+    && !(pop && hits(c, pop)) && !others.some((q) => hits(c, q))
+  removeAt.value = candidates.find(free) || candidates[0]
+}
+watch(partViews, () => nextTick(placeRemove))
+watch(popup, (p) => { if (!p) removeAt.value = null })
 
 /** Прокрутка и смена размера окна — всплывашка идёт за своей строкой. */
 function onViewportChange() {
@@ -1319,6 +1377,29 @@ html.dark .loupe :deep(.lifted) {
   scale: none !important;
   translate: none !important;
 }
+/* Место над первой строкой: кружку «✕» над её аккордом иначе мешала бы шапка */
+.song-sheet { padding-top: 1.25rem; }
+/* Кружок «✕» над открытым аккордом: под палец, но не на соседей */
+.chord-remove {
+  position: fixed;
+  z-index: 21;
+  width: 24px;
+  height: 24px;
+  translate: -50% -50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font: 600 12px/1 system-ui, sans-serif;
+  color: var(--danger);
+  background: var(--bg);
+  border: 1.5px solid var(--danger);
+  border-radius: 999px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.chord-remove:hover { background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 /* Модуляция: кнопки рядом с плашкой над частью */
 .modulation-line {
   display: flex;
