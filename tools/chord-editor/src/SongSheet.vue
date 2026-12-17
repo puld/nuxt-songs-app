@@ -295,14 +295,16 @@ function partModulation(pv) {
 
 /**
  * Модуляция, сведённая кнопками к нулю: пометки в файле уже нет, но строка с
- * кнопками остаётся — иначе с +1 нельзя было бы дойти до −1. Держится, пока
- * текст песни тот, что получился при снятии: любая другая правка, отмена или
- * смена песни меняют текст, и строка уходит сама, без сброса вручную.
+ * кнопками остаётся — иначе с +1 нельзя было бы дойти до −1. Живёт как фокус
+ * (решение пользователя): нажатие мимо строки, смена песни или любое
+ * изменение текста гасят её насовсем. Совпадение текста с прежним её не
+ * возвращает — иначе удалённый аккорд или отмена правки воскрешали бы «0».
  */
 const zeroMod = ref(null)
-const isZeroMod = (pv) => zeroMod.value
-  && zeroMod.value.start === pv.part.lines[0]?.start
-  && zeroMod.value.text === props.text
+const isZeroMod = (pv) => zeroMod.value !== null && zeroMod.value.start === pv.part.lines[0]?.start
+watch(() => props.text, (text) => {
+  if (zeroMod.value && text !== zeroMod.value.text) zeroMod.value = null
+})
 
 /** «−»/«+»: шаг на полутон; через ноль — со снятием пометки, строка остаётся. */
 function stepModulation(pv, d) {
@@ -1044,6 +1046,7 @@ const loupeCaretStyle = computed(() => loupe.value && {
  * это делает onPointerDown — там же решается, что клик не начинает вставку.
  */
 function onOutsidePointer(e) {
+  if (zeroMod.value && !e.target.closest?.('.modulation-line')) zeroMod.value = null
   if (popup.value && !host.value?.contains(e.target)) closePopup()
 }
 

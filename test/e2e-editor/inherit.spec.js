@@ -91,7 +91,8 @@ test('«−» с +1 — ноль: пометки в файле нет, стро�
   await page.getByRole('button', { name: 'Модуляция ниже' }).click()
   await expect(value).toHaveText('0')
   await expect(remove).toBeHidden()
-  expect(songOf(await savedFile(page))).toBe(SONG)
+  // «Сохранить файл» здесь не жмём: нажатие мимо строки гасит ноль (проверка
+  // файла при нуле — в тесте про нажатие мимо строки)
   await page.getByRole('button', { name: 'Модуляция ниже' }).click()
   await expect(value).toHaveText('−1 → H')
   expect(songOf(await savedFile(page))).toContain('2. {mod:-1}Папа')
@@ -123,6 +124,29 @@ test('ноль модуляции уходит при следующей пра�
   await chordInput(page).fill('Am')
   await expect(page.locator('main .modulation-line')).toHaveCount(0)
   await expect(addMod(page)).toHaveCount(3)
+})
+
+test('ноль модуляции не возвращается, когда правку откатили (как потеря фокуса)', async ({ page }) => {
+  await addModAbove(page, 2).click()
+  await page.getByRole('button', { name: 'Модуляция ниже' }).click()
+  await expect(page.locator('main .mod-value')).toHaveText('0')
+  await click(page, leftHalf(await charBox(page, 'сами', 0, 0)))
+  await chordInput(page).fill('Am')
+  await page.getByRole('button', { name: 'Удалить' }).click()
+  // Текст снова тот, что был при нуле, — строка всё равно не возвращается
+  expect(songOf(await savedFile(page))).toBe(SONG)
+  await expect(page.locator('main .modulation-line')).toHaveCount(0)
+  await expect(addMod(page)).toHaveCount(3)
+})
+
+test('ноль модуляции гаснет от нажатия мимо строки, без правки', async ({ page }) => {
+  await addModAbove(page, 2).click()
+  await page.getByRole('button', { name: 'Модуляция ниже' }).click()
+  await expect(page.locator('main .mod-value')).toHaveText('0')
+  await page.locator('main .song-part .part-label').first().click()
+  await expect(page.locator('main .modulation-line')).toHaveCount(0)
+  // Ноль — модуляции нет: пометки в файле нет
+  expect(songOf(await savedFile(page))).toBe(SONG)
 })
 
 test('строка с другим числом слогов подсвечена для проверки', async ({ page }) => {
