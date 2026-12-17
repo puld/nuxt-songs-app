@@ -25,13 +25,19 @@
           <!-- Модуляция — строкой над частью, как в песеннике: текст части не
                сдвигается. Управление здесь же, а не во всплывашке аккорда —
                модуляция относится ко всей части (решение пользователя) -->
-          <div v-if="pv.mod?.mod" class="modulation-line">
+          <div v-if="pv.mod?.mod && readonly" class="modulation-line">
             <span class="modulation-note">Модуляция {{ partModulation(pv) }}</span>
-            <template v-if="!readonly">
-              <button class="mod-btn" aria-label="Модуляция ниже" :disabled="pv.mod.mod <= -11" @pointerdown.stop @click="setModulation(pv, stepMod(pv.mod.mod, -1))">−</button>
-              <button class="mod-btn" aria-label="Модуляция выше" :disabled="pv.mod.mod >= 11" @pointerdown.stop @click="setModulation(pv, stepMod(pv.mod.mod, 1))">+</button>
-              <button class="mod-btn" aria-label="Убрать модуляцию" title="Убрать модуляцию" @pointerdown.stop @click="setModulation(pv, 0)">✕</button>
-            </template>
+          </div>
+          <!-- Значение между «−» и «+», «✕» отдельно справа (решение
+               пользователя, вариант D). Ноль — модуляции нет: пометки в файле
+               уже нет, а строка держится, пока с ней работают — иначе с +1 не
+               дойти до −1 -->
+          <div v-else-if="(pv.mod?.mod || isZeroMod(pv)) && !readonly" class="modulation-line">
+            <span class="mod-caption">Модуляция:</span>
+            <button class="mod-btn" aria-label="Модуляция ниже" :disabled="pv.mod.mod <= -11" @pointerdown.stop @click="stepModulation(pv, -1)">−</button>
+            <span class="modulation-note mod-value">{{ pv.mod.mod ? partModulation(pv) : '0' }}</span>
+            <button class="mod-btn" aria-label="Модуляция выше" :disabled="pv.mod.mod >= 11" @pointerdown.stop @click="stepModulation(pv, 1)">+</button>
+            <button class="mod-btn mod-remove" :class="{ hidden: !pv.mod.mod }" aria-label="Убрать модуляцию" title="Убрать модуляцию" @pointerdown.stop @click="setModulation(pv, 0)">✕</button>
           </div>
           <!-- Нет модуляции: бледная кнопка в промежутке над частью (не в первой
                части варианта) — высоты листа не занимает -->
@@ -288,21 +294,37 @@ function partModulation(pv) {
 }
 
 /**
- * Шаг модуляции кнопками «−»/«+» перескакивает ноль: нулевая модуляция
- * бессмысленна, а снятие пометки — отдельная кнопка «✕». Без перескока с +1
- * «−» снимал бы пометку вместе со строкой, и до −1 было бы не дойти.
+ * Модуляция, сведённая кнопками к нулю: пометки в файле уже нет, но строка с
+ * кнопками остаётся — иначе с +1 нельзя было бы дойти до −1. Держится, пока
+ * текст песни тот, что получился при снятии: любая другая правка, отмена или
+ * смена песни меняют текст, и строка уходит сама, без сброса вручную.
  */
-const stepMod = (value, d) => (value + d === 0 ? value + 2 * d : value + d)
+const zeroMod = ref(null)
+const isZeroMod = (pv) => zeroMod.value
+  && zeroMod.value.start === pv.part.lines[0]?.start
+  && zeroMod.value.text === props.text
+
+/** «−»/«+»: шаг на полутон; через ноль — со снятием пометки, строка остаётся. */
+function stepModulation(pv, d) {
+  const next = (pv.mod?.mod || 0) + d
+  setModulation(pv, next, next === 0)
+}
 
 /**
  * Модуляция части: пометка `{mod:±N}` в начале её первой строки; 0 — снять.
  * Открытая всплывашка сначала закрывается: пометка — «аккорд» в начале части
  * и сдвигает номера аккордов, которые всплывашка держит.
  */
-function setModulation(pv, value) {
+function setModulation(pv, value, keepLine = false) {
   const start = pv.part.lines[0]?.start
   if (start === undefined) return
-  const apply = () => change(setPartMod(model.value, start, value))
+  const apply = () => {
+    const next = setPartMod(model.value, start, value)
+    zeroMod.value = keepLine
+      ? { start, text: serialize(compactModel(next, effective.value.inherited)) }
+      : null
+    change(next)
+  }
   if (!popup.value) return apply()
   closePopup()
   // closePopup сводит проходы в nextTick — пометка ставится после него
@@ -1315,6 +1337,15 @@ html.dark .loupe :deep(.lifted) {
 .mod-btn:hover:not(:disabled),
 .mod-add:hover { border-color: var(--primary); color: var(--primary); }
 .mod-btn:disabled { opacity: 0.4; cursor: default; }
+/* Подпись — просто текст, плашка у значения: глаз ищет именно его */
+.mod-caption { font-size: 0.8rem; color: var(--text-secondary); margin-right: 0.15rem; }
+/* Ширина значения не скачет от «0» до «+11 → C♯»: кнопка «+» не уезжает
+   из-под пальца при шаге */
+.mod-value { min-width: 5.5em; text-align: center; }
+/* «✕» отделён зазором — промах по нему дороже, чем по шагу; на нуле скрыт,
+   но место держит */
+.mod-remove { margin-left: 0.6rem; }
+.mod-remove.hidden { visibility: hidden; }
 /* «+ модуляция» висит в промежутке над частью и высоты не занимает: иначе
    каждая часть ради редкой пометки отъезжала бы вниз */
 .modulation-add {

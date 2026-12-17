@@ -65,7 +65,7 @@ const addModAbove = (page, n) => page.locator('main .modulation-add').nth(n - 2)
 test('модуляция кнопкой над частью: пометка в файле, аккорды выше, строка над куплетом', async ({ page }) => {
   await addModAbove(page, 3).click()
   await page.getByRole('button', { name: 'Модуляция выше' }).click()
-  await expect(page.locator('main .modulation-note')).toHaveText('Модуляция +2 → D')
+  await expect(page.locator('main .modulation-note')).toHaveText('+2 → D')
   // Строка стоит перед третьим куплетом, а не внутри него: текст не сдвинут
   await expect(page.locator('main .modulation-line + .song-part .part-label')).toHaveText('3.')
 
@@ -82,15 +82,32 @@ test('над первым куплетом кнопки модуляции не�
   await expect(page.locator('main .modulation-add + .song-part .part-label')).toHaveText(['2.', '3.', '4.'])
 })
 
-test('«−» с +1 ведёт в −1, минуя ноль; «✕» убирает пометку из файла', async ({ page }) => {
+test('«−» с +1 — ноль: пометки в файле нет, строка остаётся; дальше −1; «✕» убирает', async ({ page }) => {
   await addModAbove(page, 2).click()
-  // С +1 «−» перескакивает ноль сразу в −1: снимает пометку только «✕»
+  const value = page.locator('main .mod-value')
+  const remove = page.getByRole('button', { name: 'Убрать модуляцию' })
+  await expect(value).toHaveText('+1 → D♭')
+  // С +1 «−» даёт ноль — модуляции нет, но кнопки на месте: можно идти в −1
   await page.getByRole('button', { name: 'Модуляция ниже' }).click()
-  await expect(page.locator('main .modulation-note')).toHaveText('Модуляция −1 → H')
+  await expect(value).toHaveText('0')
+  await expect(remove).toBeHidden()
+  expect(songOf(await savedFile(page))).toBe(SONG)
+  await page.getByRole('button', { name: 'Модуляция ниже' }).click()
+  await expect(value).toHaveText('−1 → H')
   expect(songOf(await savedFile(page))).toContain('2. {mod:-1}Папа')
-  await page.getByRole('button', { name: 'Убрать модуляцию' }).click()
+  await remove.click()
   await expect(page.locator('main .modulation-line')).toHaveCount(0)
   expect(songOf(await savedFile(page))).toBe(SONG)
+})
+
+test('ноль модуляции уходит при следующей правке песни', async ({ page }) => {
+  await addModAbove(page, 2).click()
+  await page.getByRole('button', { name: 'Модуляция ниже' }).click()
+  await expect(page.locator('main .mod-value')).toHaveText('0')
+  await click(page, leftHalf(await charBox(page, 'сами', 0, 0)))
+  await chordInput(page).fill('Am')
+  await expect(page.locator('main .modulation-line')).toHaveCount(0)
+  await expect(addMod(page)).toHaveCount(3)
 })
 
 test('строка с другим числом слогов подсвечена для проверки', async ({ page }) => {
