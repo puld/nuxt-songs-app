@@ -23,6 +23,26 @@ export async function openEditor(page) {
   await expect(page.locator('aside li').first()).toBeVisible()
 }
 
+/** Открыть редактор со своим бандлом (текстом), а не с общей фикстурой. */
+export async function openBundle(page, text) {
+  await page.goto('/chord-editor.html')
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByText('Открыть файл песен…').click(),
+  ])
+  await chooser.setFiles({ name: 'songs.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })
+  await expect(page.locator('aside li').first()).toBeVisible()
+}
+
+/** Файл «Сохранить файл» целиком — с шапкой. */
+export async function savedFile(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: /Сохранить файл/ }).click(),
+  ])
+  return readFileSync(await download.path(), 'utf8')
+}
+
 /** Открыть песню по названию в списке. */
 export async function openSong(page, title) {
   await page.locator('aside li').filter({ hasText: title }).first().click()
@@ -197,9 +217,11 @@ export async function pixelsToMove(page, grab, dir, { touch = false, axis = 'x',
 
 /** Видна ли бледная пунктирная палочка старой позиции. */
 export function oldPlaceShown(page) {
+  // Палочка — пунктирная вертикальная черта; кнопка «+ модуляция» тоже
+  // пунктирная и абсолютная, но это кнопка, а не отметка места
   return page.evaluate(() => [...document.querySelectorAll('main *')].some((el) => {
     const s = getComputedStyle(el)
-    return s.position === 'absolute' && s.borderLeftStyle === 'dashed' && el.offsetHeight > 10
+    return el.tagName !== 'BUTTON' && s.position === 'absolute' && s.borderLeftStyle === 'dashed' && el.offsetHeight > 10
   }))
 }
 

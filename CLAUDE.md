@@ -156,6 +156,7 @@ npm run test:e2e:editor # E2E редактора аккордов (test/e2e-edit
 │   ├── chordEditGesture.js   # Редактор: касание/удержание/свайп, захват аккорда пальцем, геометрия лупы
 │   ├── chordSuggest.js       # Подсказки ввода: аккорды песни, аккорды тональности, сетка
 │   ├── chordNotation.js      # Немецкая (B — си-бемоль, H — си) ↔ английская запись аккордов
+│   ├── chordInherit.js       # Аккорды следующих куплетов из первого по слогам; модуляция {mod:±N}
 │   ├── transpose.js          # Транспонирование: разбор аккорда, сдвиг, выбор знаков
 │   ├── devMode.js            # Активация режима разработчика тапами по версии
 │   ├── diagnostics.js        # Строки блока «Состояние хранилища» на /about
@@ -194,6 +195,7 @@ npm run test:e2e:editor # E2E редактора аккордов (test/e2e-edit
 │   ├── sections-integrity.js # Проверка согласованности sections.json с песнями
 │   ├── repeat-balance.js     # Проверка баланса маркеров повтора в строфе
 │   ├── chord-passes.js       # Проверка пометок прохода в аккордах ({2:Dm})
+│   ├── modulation-marks.js   # Проверка пометок модуляции ({mod:+1})
 │   ├── chord-passing-candidates.js # Прототип: выгрузка кандидатов на проходящий аккорд (только вывод)
 │   ├── convert.js            # songs.json → .txt (обратная операция)
 │   ├── bundle-pack.mjs       # CLI songs:pack (ESM: импортирует lib/songsBundle.js)
@@ -549,6 +551,8 @@ Vue-обёртка над `lib/search.js`: `buildIndex(songs, { force })`, `sear
 ## Поиск
 
 Чистые функции в `lib/search.js`: `stripRemarks`, `cleanText`, `prepareSongForIndexing`, `prepareVariantsForIndexing`, `buildSearchIndex`, `performSearch`, `parseSearchRef`. Индексируется каждый вариант песни отдельно, ref формата `"number:variantIndex"`; `title` boost 10, стоп-слова отключены, последний терм запроса ищется с fuzzy `~2`.
+
+`cleanText` первым шагом снимает разметку в фигурных скобках — аккорды и пометки модуляции — **без пробела**: аккорд стоит внутри слова («Бо{G}же»), и с ним в индекс попадало «бо{g}же», песня не находилась по слову «Боже».
 
 `stripRemarks` убирает ремарки исполнителю (`[Припев можно петь через два куплета]`) **вместе с текстом**, а не только скобки: на экране ремарка нужна, а в индексе давала ложную выдачу — по запросу «куплет» находились песни, где такого слова нет. Вызывается из `cleanText`, поэтому чистятся оба индекса и сам запрос. Круглые скобки только снимаются — внутри них слова песни (подголоски).
 
@@ -1141,6 +1145,37 @@ E2E-сторожа два, и оба падают без фикса: «стре�
   остальное немецкая. Сетка всплывашки — 13 кнопок с подписями нот над
   колонками; си-бемоль — две кнопки (`A#` и `B`) под одной подписью «си♭»
   (решение пользователя), подсветка тональности отмечает обе
+- **Аккорды следующих куплетов вычисляются, модуляция — пометкой**
+  (`lib/chordInherit.js`, общий для песенника и редактора). Строка следующего
+  куплета без своих `{…}` получает аккорды той же строки первого куплета
+  (припев — первого припева) по слогам: тот же по счёту слог, при разном
+  числе слогов начало строки считается от начала, вторая половина — от конца;
+  внутри слова к гласной уходит последняя согласная группы («серд-ца», как
+  делят под нотами), предлог без гласной поётся со следующим слогом. На
+  разметке 580 песен из бэкапа — 95.5% аккордов на своём слоге, 90.7% до
+  буквы. Решение пользователя: правка первого куплета должна расходиться по
+  всем, поэтому вычисление — при показе, а не однократное копирование.
+  Модуляция — `{mod:±N}` в начале части, **накопительно** (решение
+  пользователя), в скобках как аккорд: так её без доработок снимают упаковка,
+  сверка текста в таблице (`syncStripChords`) и мерж; правило 12 линтера.
+  Песенник: `resolveBody` первым шагом в `SongDisplay`, знаки — по
+  тональности каждой части после модуляции, над частью строка «Модуляция +2 → E»
+  (`.modulation-line` в общем CSS: отдельно от блока части, текст не сдвигается —
+  решение пользователя после плашки в начале строки; сдвиг цифрами со знаком,
+  `formatTranspose`; в панели тональности — по-прежнему начальная, ячейка там
+  фиксированной ширины). Редактор: модель листа — записанные плюс вычисленные
+  (`effectiveModel`, бледные, `.inherited`); id всех — место в списке, как
+  после разбора текста, на этом держится всплывашка. Запись — `compactModel`:
+  строка с нетронутыми вычисленными снова наследует, тронутая записывается
+  целиком, записанная и совпавшая с вычислением — снимается. Строки с другим
+  числом слогов подсвечены (`.doubtful`). Модуляция — та же строка над частью
+  с кнопками «− + ✕»; у частей без модуляции (кроме первой) — бледная
+  «+ модуляция» в промежутке над частью, высоты не занимает (на ноутбуке — при
+  наведении на часть). Во всплывашке аккорда модуляции нет: она про всю часть.
+  Шаг «−»/«+» перескакивает ноль (+1 → −1), снимает пометку только «✕».
+  Открытая всплывашка при смене модуляции закрывается: пометка — «аккорд» в
+  начале части и сдвигает номера, которые всплывашка держит. Ограничение: строку, где вычисленные удалили все,
+  отличить от наследующей нельзя — она снова наследует
 - **Открытая песня, фильтр и поиск — во фрагменте адреса**
   (`#song=0005.txt&filter=mine&q=…`, `tools/chord-editor/src/viewState.js`) и
   переживают перезагрузку. Фрагмент, а не localStorage (решение
@@ -1373,7 +1408,7 @@ TailwindCSS расширяет цвета из CSS-переменных (`tailwi
 - Глобальные хелперы `setupTestDB()`, `cleanupTestDB()` (`test/setup.js`); моки Nuxt и fetch — в `test/helpers/`
 - Версия БД в тестах берётся из `lib/dbSchema.js` — отдельно в тестах не задаётся
 - Покрытие: `lib/**/*.js`, `composables/**/*.js`, provider v8, отчёты text/json/html
-- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordEditGesture.test.js`, `lib/chordSuggest.test.js`, `lib/chordNotation.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `tools/chord-editor/src/theme.test.js`, `tools/chord-editor/src/viewState.test.js`, `tools/chord-editor/src/draftNotice.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
+- Тесты: `lib/search.test.js`, `lib/repeats.test.js`, `lib/autoUpdate.test.js`, `lib/wakeLock.test.js`, `lib/dbSchema.test.js`, `lib/dbMigrations.test.js`, `lib/devMode.test.js`, `lib/songsIndex.test.js`, `lib/storagePersist.test.js`, `lib/collectionsBackup.test.js`, `lib/collectionShare.test.js`, `lib/collectionImport.test.js`, `lib/collectionsOrder.test.js`, `lib/songsSource.test.js`, `lib/songsVersion.test.js`, `lib/diagnostics.test.js`, `lib/recentSongs.test.js`, `lib/changelog.test.js`, `lib/chordMarkup.test.js`, `lib/chordLayout.test.js`, `lib/transpose.test.js`, `lib/chordEditModel.test.js`, `lib/songsBundle.test.js`, `lib/songFileParts.test.js`, `lib/chordEditView.test.js`, `lib/chordEditGesture.test.js`, `lib/chordSuggest.test.js`, `lib/chordNotation.test.js`, `lib/chordInherit.test.js`, `songs-data/modulation-marks.test.js`, `tools/chord-editor/apps-script/sync-core.test.js`, `tools/chord-editor/src/theme.test.js`, `tools/chord-editor/src/viewState.test.js`, `tools/chord-editor/src/draftNotice.test.js`, `composables/useSongSearch.test.js`, `composables/useIndexDB.complex.test.js`, `composables/useIndexDB.unavailable.test.js`, `composables/useSongs.test.js`, `composables/useAutoUpdate.test.js`, `composables/useSongsCache.test.js`, `composables/useCollectionsBackup.test.js`, `lib/songsList.test.js`, `lib/popupOffset.test.js`, `lib/share.test.js`, `composables/useShare.test.js`, `songs-data/sections-integrity.test.js`, `songs-data/repeat-balance.test.js`, `songs-data/version.test.js`, `songs-data/chord-passing-candidates.test.js`
 - Модульные синглтоны сбрасываются в `beforeEach`: `resetSearchIndex()` в тестах поиска, `invalidateSongsCache()` в тестах кэша — иначе состояние течёт между тестами
 
 ### E2E (Playwright)

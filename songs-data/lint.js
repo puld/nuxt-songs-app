@@ -16,6 +16,7 @@ const path = require('path');
 const { checkSectionsIntegrity } = require('./sections-integrity');
 const { checkRepeatBalance } = require('./repeat-balance');
 const { checkChordPasses } = require('./chord-passes');
+const { checkModulationMarks } = require('./modulation-marks');
 
 /**
  * Допустимые поля мета-блока
@@ -274,6 +275,11 @@ function lintSongContent(text, fileName) {
   //     превращается в «звучит всегда», а пометка вне повтора печатается как
   //     обычный аккорд — ни лога, ни падения.
   errors.push(...checkChordPasses(lines));
+
+  // 12. Пометки модуляции (`{mod:+1}` — с этой части на полутон выше).
+  //     Пометку с ошибкой песенник не узнаёт и печатает надписью над строкой,
+  //     а модуляции нет вовсе (см. songs-data/modulation-marks.js).
+  errors.push(...checkModulationMarks(lines));
 
   // Проверка заглавных букв в начале строк строфы снята (пункт 6.3 плана):
   // строчная буква может быть визуальным переносом стихотворной строки, и

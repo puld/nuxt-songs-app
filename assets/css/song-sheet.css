@@ -306,6 +306,28 @@
 /* Ремарка [поют все] — указание исполнителю, а не слова. Серая плашка и прямой
    шрифт: курсив занят повтором, и серый курсив после «/2р.» читался его
    продолжением. clone — перенесённая ремарка получает поля на каждой строке */
+/* Модуляция: строка над частью, до её блока — «Модуляция +1 → D♭». Текст и
+   аккорды части не сдвигаются (решение пользователя: плашка в начале строки
+   отодвигала первое слово). Отступ слева — колонка номера плюс зазор, то есть
+   ровно по тексту. Плашка — той же формы, что ремарка, но оттенком основного
+   цвета: это пометка про аккорды, а не указание исполнителю */
+.modulation-line {
+  margin: -0.5rem 0 0.4rem calc(var(--label-col) + 0.667rem);
+  line-height: 1.4;
+}
+.font-size-small .modulation-line { margin-left: calc(var(--label-col) + 0.5rem); }
+.font-size-large .modulation-line { margin-left: calc(var(--label-col) + 0.833rem); }
+
+.modulation-note {
+  font-style: normal;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--bg));
+  padding: 0.1em 0.5em;
+  border-radius: 6px;
+}
+
 .content :deep(.stage-direction) {
   font-style: normal;
   font-size: 0.8em;

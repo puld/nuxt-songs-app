@@ -1,0 +1,110 @@
+/**
+ * Аккорды следующих куплетов вычисляются из первого, модуляция {mod:±N}
+ * (lib/chordInherit.js). Проверка — по файлу «Сохранить файл»: что записано
+ * в текст, а что осталось вычислением.
+ */
+import { test, expect } from '@playwright/test'
+import { openBundle, openSong, savedFile, popup, chordInput, charBox, leftHalf, click, center } from './lib/user.js'
+
+const SONG = [
+  '#1 Модуляция',
+  '',
+  '1. {C}Мама {G}мыла',
+  'ра{F}му',
+  '',
+  '2. Папа пилит',
+  'доску',
+  '',
+  '3. Люди вечно',
+  'сами',
+  '',
+  '4. Ой люди вечно',
+  'сами',
+].join('\n')
+const BUNDLE = `#@bundle v=1 base=e2e songs-version=1 chords=stripped notation=de\n#@song 0001.txt\n${SONG}\n`
+
+const verse = (page, n) => page.locator('main .song-part.verse').nth(n - 1)
+const labels = (part) => part.locator('.chord-label').allTextContents()
+const songOf = (file) => file.slice(file.indexOf('#1 Модуляция')).replace(/\n+$/, '')
+
+test.beforeEach(async ({ page }) => {
+  await openBundle(page, BUNDLE)
+  await openSong(page, 'Модуляция')
+})
+
+test('следующие куплеты показывают аккорды первого — бледно, в файл не пишутся', async ({ page }) => {
+  expect(await labels(verse(page, 2))).toEqual(['C', 'G', 'F'])
+  await expect(verse(page, 2).locator('.chord-label.inherited')).toHaveCount(3)
+  await expect(verse(page, 1).locator('.chord-label.inherited')).toHaveCount(0)
+  expect(songOf(await savedFile(page))).toBe(SONG)
+})
+
+test('правка первого куплета расходится по следующим, файл их не трогает', async ({ page }) => {
+  await click(page, await center(verse(page, 1).locator('.chord-label', { hasText: 'G' })))
+  await chordInput(page).fill('Em')
+  await page.keyboard.press('Escape')
+  expect(await labels(verse(page, 2))).toEqual(['C', 'Em', 'F'])
+  expect(songOf(await savedFile(page))).toBe(SONG.replace('{G}мыла', '{Em}мыла'))
+})
+
+test('правка вычисленного аккорда записывает только его строку', async ({ page }) => {
+  await click(page, await center(verse(page, 2).locator('.chord-label', { hasText: 'G' })))
+  await chordInput(page).fill('D')
+  await page.keyboard.press('Escape')
+  const file = songOf(await savedFile(page))
+  expect(file).toContain('2. {C}Папа {D}пилит\nдоску')
+  // Третий куплет по-прежнему следует за первым
+  expect(file).toContain('3. Люди вечно\nсами')
+  expect(await labels(verse(page, 3))).toEqual(['C', 'G', 'F'])
+})
+
+const addMod = (page) => page.getByRole('button', { name: 'Добавить модуляцию' })
+/** Кнопка «+ модуляция» над куплетом n (у первого её нет — n ≥ 2). */
+const addModAbove = (page, n) => page.locator('main .modulation-add').nth(n - 2).getByRole('button')
+
+test('модуляция кнопкой над частью: пометка в файле, аккорды выше, строка над куплетом', async ({ page }) => {
+  await addModAbove(page, 3).click()
+  await page.getByRole('button', { name: 'Модуляция выше' }).click()
+  await expect(page.locator('main .modulation-note')).toHaveText('Модуляция +2 → D')
+  // Строка стоит перед третьим куплетом, а не внутри него: текст не сдвинут
+  await expect(page.locator('main .modulation-line + .song-part .part-label')).toHaveText('3.')
+
+  expect(await labels(verse(page, 3))).toEqual(['D', 'A', 'G'])
+  // Следующий куплет — тоже на тон выше: модуляция действует дальше
+  expect(await labels(verse(page, 4))).toEqual(['D', 'A', 'G'])
+  const file = songOf(await savedFile(page))
+  expect(file).toContain('3. {mod:+2}Люди вечно\nсами')
+  expect(file).not.toContain('{D}')
+})
+
+test('над первым куплетом кнопки модуляции нет', async ({ page }) => {
+  await expect(addMod(page)).toHaveCount(3)
+  await expect(page.locator('main .modulation-add + .song-part .part-label')).toHaveText(['2.', '3.', '4.'])
+})
+
+test('«−» с +1 ведёт в −1, минуя ноль; «✕» убирает пометку из файла', async ({ page }) => {
+  await addModAbove(page, 2).click()
+  // С +1 «−» перескакивает ноль сразу в −1: снимает пометку только «✕»
+  await page.getByRole('button', { name: 'Модуляция ниже' }).click()
+  await expect(page.locator('main .modulation-note')).toHaveText('Модуляция −1 → H')
+  expect(songOf(await savedFile(page))).toContain('2. {mod:-1}Папа')
+  await page.getByRole('button', { name: 'Убрать модуляцию' }).click()
+  await expect(page.locator('main .modulation-line')).toHaveCount(0)
+  expect(songOf(await savedFile(page))).toBe(SONG)
+})
+
+test('строка с другим числом слогов подсвечена для проверки', async ({ page }) => {
+  await expect(verse(page, 4).locator('.doubtful').first()).toBeVisible()
+  await expect(verse(page, 3).locator('.doubtful')).toHaveCount(0)
+})
+
+test('модуляция при открытой всплывашке: окно закрывается, набранный аккорд на месте', async ({ page }) => {
+  await click(page, leftHalf(await charBox(page, 'сами', 0, 0)))
+  await chordInput(page).fill('Am')
+  await addModAbove(page, 3).click()
+  await expect(popup(page)).toHaveCount(0)
+  const file = songOf(await savedFile(page))
+  expect(file).toContain('3. {mod:+1}Люди вечно\n')
+  // Строку тронули до модуляции — она записана как звучит, вычисленный F с ней
+  expect(file).toContain('{Am}са{F}ми')
+})

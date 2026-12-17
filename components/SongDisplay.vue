@@ -14,21 +14,26 @@
 
     <div class="song-content-wrapper">
       <div ref="sheet" class="song-sheet">
-        <div
-          v-for="(item, index) in activeVariantBody"
-          :key="index"
-          class="song-part"
-          :class="[item.type, { 'with-chords': hasChords(item.content) }]"
-        >
-          <template v-if="item.type === 'verse'">
-            <span class="part-label">{{ item.n }}.</span>
-            <div class="content" v-html="processContent(item.content)"></div>
-          </template>
-          <template v-else>
-            <span class="part-label chorus-label">Припев:</span>
-            <div class="content" v-html="processContent(item.content)"></div>
-          </template>
-        </div>
+        <template v-for="(item, index) in resolvedBody" :key="index">
+          <!-- Модуляция — строкой над частью, до её блока: текст и аккорды
+               части не сдвигаются (решение пользователя) -->
+          <div v-if="item.mod && settings.chordsVisible" class="modulation-line">
+            <span class="modulation-note">Модуляция {{ modulationOf(item) }}</span>
+          </div>
+          <div
+            class="song-part"
+            :class="[item.type, { 'with-chords': hasChords(item.content) }]"
+          >
+            <template v-if="item.type === 'verse'">
+              <span class="part-label">{{ item.n }}.</span>
+              <div class="content" v-html="processPart(item)"></div>
+            </template>
+            <template v-else>
+              <span class="part-label chorus-label">Припев:</span>
+              <div class="content" v-html="processPart(item)"></div>
+            </template>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -39,7 +44,8 @@ import { useSettingsStore } from '~/stores/settings'
 import { processRepeats } from '~/lib/repeats'
 import { renderChords, hasChords as textHasChords } from '~/lib/chordMarkup'
 import { planChordShifts } from '~/lib/chordLayout'
-import { transposeText, simplifyChordsText, collapseRepeatedRootsText, preferSharp, normalizeTranspose } from '~/lib/transpose'
+import { transposeText, simplifyChordsText, collapseRepeatedRootsText, preferSharp, normalizeTranspose, songKey } from '~/lib/transpose'
+import { resolveBody, modulationLabel } from '~/lib/chordInherit'
 
 const props = defineProps({
   song: {
@@ -79,6 +85,17 @@ const activeVariantBody = computed(() => {
   // Обратная совместимость: старый формат с body
   return props.song.body || []
 })
+
+/**
+ * Части варианта с вычисленными аккордами: строка следующего куплета без
+ * своих аккордов получает аккорды первого, пометки модуляции `{mod:±N}`
+ * снимаются и сдвигают вычисленное (см. `lib/chordInherit.js`). Первым шагом,
+ * до упрощения и сдвига тональности: дальше части обрабатываются как обычно.
+ */
+const resolvedBody = computed(() => resolveBody(activeVariantBody.value))
+
+/** Есть ли в варианте модуляция — тогда знаки выбираются по тональности каждой части. */
+const hasModulation = computed(() => resolvedBody.value.some((item) => item.offset))
 
 // Метка текущего активного варианта
 const activeVariantLabel = computed(() => {
@@ -139,11 +156,30 @@ const sharpSpelling = computed(() => {
   if (settings.sharpForced) return true
   const shift = normalizeTranspose(props.transpose)
   if (!shift) return false
-  const text = (activeVariantBody.value || []).map((item) => item.content || '').join('\n')
+  const text = (resolvedBody.value || []).map((item) => item.content || '').join('\n')
   return preferSharp(text, shift)
 })
 
-const processContent = (content) => {
+/**
+ * Часть песни в HTML. После модуляции часть звучит в другой тональности, и
+ * знаки (Bb или A#) берутся от неё; без модуляции набор один на весь вариант.
+ * У части с пометкой в начале первой строки — плашка «+1 → D♭».
+ */
+const partSharp = (item) => {
+  const shift = normalizeTranspose(props.transpose)
+  return settings.sharpForced
+    || (hasModulation.value ? Boolean(shift) && preferSharp(item.content, shift) : sharpSpelling.value)
+}
+
+const processPart = (item) => processContent(item.content, partSharp(item))
+
+/** «+1 → D♭» — сдвиг и новая тональность (с учётом подобранной), для строки над частью. */
+const modulationOf = (item) => modulationLabel(
+  item.mod,
+  songKey(item.content, normalizeTranspose(props.transpose), partSharp(item), settings.germanNotationOn)
+)
+
+const processContent = (content, sharp = sharpSpelling.value) => {
   if (!content) return ''
 
   // 0. Упрощение для гитары — первым шагом, пока аккорды ещё в исходной
@@ -169,7 +205,7 @@ const processContent = (content) => {
   result = transposeText(
     result,
     normalizeTranspose(props.transpose),
-    sharpSpelling.value,
+    sharp,
     settings.germanNotationOn
   )
 

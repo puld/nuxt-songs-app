@@ -4,8 +4,7 @@
  * английские, перевод на границе (см. lib/chordNotation.js).
  */
 import { test, expect } from '@playwright/test'
-import { readFileSync } from 'node:fs'
-import { openEditor, openSong, popup, chordInput, charBox, leftHalf, click, chord } from './lib/user.js'
+import { openEditor, openSong, popup, chordInput, charBox, leftHalf, click, chord, openBundle, savedFile } from './lib/user.js'
 
 /** Разметка, взятая из файлов песен как есть (chords=kept), — английская запись. */
 const KEPT_BUNDLE = [
@@ -17,25 +16,6 @@ const KEPT_BUNDLE = [
   'Пять шесть {G/B}семь',
   '',
 ].join('\n')
-
-async function openBundle(page, text) {
-  await page.goto('/chord-editor.html')
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.getByText('Открыть файл песен…').click(),
-  ])
-  await chooser.setFiles({ name: 'songs.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })
-  await expect(page.locator('aside li').first()).toBeVisible()
-}
-
-/** Файл «Сохранить файл» целиком — с шапкой. */
-async function savedFile(page) {
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByRole('button', { name: /Сохранить файл/ }).click(),
-  ])
-  return readFileSync(await download.path(), 'utf8')
-}
 
 const cell = (page, name) => popup(page).locator('.grid .cell').getByText(name, { exact: true })
 

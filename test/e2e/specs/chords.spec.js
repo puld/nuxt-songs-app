@@ -193,9 +193,14 @@ test.describe('Аккорды: метка в выдаче поиска', () => {
     })
     await expect(withChords.locator('.chord-mark')).toHaveCount(1)
 
-    // Остальные результаты того же запроса — без разметки, метки быть не должно
-    const marks = await page.locator(s.search.resultChordMark).count()
-    expect(marks).toBe(1)
+    // Метка — ровно у тех найденных песен, у которых по фикстуре есть
+    // аккорды: в выдачу попадают и другие размеченные (песня 11 — тоже про
+    // «любви»), так что считать «одна метка на выдачу» нельзя
+    const items = page.locator(s.search.resultItem)
+    for (let i = 0; i < await items.count(); i++) {
+      const n = Number(await items.nth(i).locator('.song-number').textContent())
+      await expect(items.nth(i).locator('.chord-mark')).toHaveCount(SONGS_WITH_CHORDS.includes(n) ? 1 : 0)
+    }
   })
 
   test('с выключенным тумблером аккордов метки в выдаче нет', async ({ page }) => {
@@ -434,5 +439,49 @@ test.describe('Аккорды: тумблер «немецкая нотация�
     await gotoSong(page, SONGS.CHORDS_FLAT.n)
 
     await expect(page.locator(s.song.chordKeyName)).toHaveText(SONGS.CHORDS_FLAT.rootGerman)
+  })
+})
+
+// Аккорды размечены только в первом куплете, следующие получают их
+// вычислением по слогам; {mod:+2} поднимает вычисленное на тон и ставит
+// плашку в начале части (lib/chordInherit.js).
+test.describe('Аккорды: следующие куплеты и модуляция', () => {
+  const verse = (page, n) => page.locator(s.song.verse).nth(n - 1)
+  const labels = (part) => part.locator(s.song.chordLabel).allTextContents()
+
+  test('куплет без своих аккордов получает аккорды первого', async ({ page }) => {
+    await enableChords(page)
+    await gotoSong(page, SONGS.MODULATION.n)
+
+    expect(await labels(verse(page, 1))).toEqual(SONGS.MODULATION.first)
+    expect(await labels(verse(page, 2))).toEqual(SONGS.MODULATION.inherited)
+    await expect(verse(page, 2)).toContainText('Открой щедрот')
+  })
+
+  test('после модуляции аккорды на тон выше, над частью строка модуляции', async ({ page }) => {
+    await enableChords(page)
+    await gotoSong(page, SONGS.MODULATION.n)
+
+    expect(await labels(verse(page, 3))).toEqual(SONGS.MODULATION.modulated)
+    // Строка модуляции — над третьим куплетом, отдельно от его текста
+    await expect(page.locator('.modulation-note')).toHaveText(SONGS.MODULATION.note)
+    await expect(page.locator('.modulation-line + .song-part .part-label')).toHaveText('3.')
+    // Пометка — разметка, а не текст: на экране её нет
+    await expect(page.locator('.song-sheet')).not.toContainText('mod:')
+  })
+
+  test('немецкая нотация и модуляция вместе: B → H', async ({ page }) => {
+    await enableChords(page, { germanNotation: true })
+    await gotoSong(page, SONGS.MODULATION.n)
+
+    expect(await labels(verse(page, 3))).toEqual(SONGS.MODULATION.modulatedGerman)
+  })
+
+  test('без показа аккордов нет ни надписей, ни плашки, ни пометки', async ({ page }) => {
+    await gotoSong(page, SONGS.MODULATION.n)
+
+    await expect(page.locator('.modulation-note')).toHaveCount(0)
+    await expect(page.locator(s.song.chordLabel)).toHaveCount(0)
+    await expect(page.locator('.song-sheet')).not.toContainText('mod:')
   })
 })

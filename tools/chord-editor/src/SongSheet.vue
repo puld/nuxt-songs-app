@@ -21,9 +21,24 @@
 
       <div class="song-content-wrapper">
         <div ref="sheet" class="song-sheet">
+          <template v-for="(pv, pi) in partViews" :key="pi">
+          <!-- Модуляция — строкой над частью, как в песеннике: текст части не
+               сдвигается. Управление здесь же, а не во всплывашке аккорда —
+               модуляция относится ко всей части (решение пользователя) -->
+          <div v-if="pv.mod?.mod" class="modulation-line">
+            <span class="modulation-note">Модуляция {{ partModulation(pv) }}</span>
+            <template v-if="!readonly">
+              <button class="mod-btn" aria-label="Модуляция ниже" :disabled="pv.mod.mod <= -11" @pointerdown.stop @click="setModulation(pv, stepMod(pv.mod.mod, -1))">−</button>
+              <button class="mod-btn" aria-label="Модуляция выше" :disabled="pv.mod.mod >= 11" @pointerdown.stop @click="setModulation(pv, stepMod(pv.mod.mod, 1))">+</button>
+              <button class="mod-btn" aria-label="Убрать модуляцию" title="Убрать модуляцию" @pointerdown.stop @click="setModulation(pv, 0)">✕</button>
+            </template>
+          </div>
+          <!-- Нет модуляции: бледная кнопка в промежутке над частью (не в первой
+               части варианта) — высоты листа не занимает -->
+          <div v-else-if="pv.mod && pv.mod.index > 0 && !readonly" class="modulation-add">
+            <button class="mod-add" aria-label="Добавить модуляцию" @pointerdown.stop @click="setModulation(pv, 1)">+ модуляция</button>
+          </div>
           <div
-            v-for="(pv, pi) in partViews"
-            :key="pi"
             class="song-part"
             :class="[pv.part.type, { 'with-chords': pv.view.hasChords }]"
             :data-part="pi"
@@ -34,7 +49,8 @@
               <template v-for="(t, ti) in pv.view.tokens" :key="ti">
                 <span
                   v-if="t.kind === 'char'"
-                  :class="t.cls"
+                  :class="[t.cls, { doubtful: isDoubtful(t.src) }]"
+                  :title="isDoubtful(t.src) ? DOUBTFUL_TITLE : null"
                   :data-src="t.src"
                   :data-copy="t.copy || null"
                   :data-pass="t.pass || null"
@@ -103,6 +119,7 @@
               </template>
             </div>
           </div>
+          </template>
         </div>
       </div>
     </div>
@@ -152,6 +169,9 @@ import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEdit
 import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, popupPlacement, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag, shiftDrag } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
+import { effectiveModel, compactModel, setPartMod, isModChord, modulationLabel } from '../../../lib/chordInherit.js'
+import { chordToEnglish } from '../../../lib/chordNotation.js'
+import { songKey } from '../../../lib/transpose.js'
 import ChordPopup from './ChordPopup.vue'
 
 const props = defineProps({
@@ -184,7 +204,15 @@ const caret = ref(null)
 const popup = ref(null)
 const drag = ref(null)
 
-const model = computed(() => parseChordText(props.text))
+/**
+ * Модель листа — записанные аккорды плюс вычисленные: строка следующего
+ * куплета без своих аккордов показывает аккорды первого (бледно), и с ними
+ * можно работать как с обычными. При записи нетронутые вычисленные снова
+ * отбрасываются, а строка, где их тронули, записывается целиком
+ * (`compactModel`, lib/chordInherit.js).
+ */
+const effective = computed(() => effectiveModel(parseChordText(props.text)))
+const model = computed(() => effective.value.model)
 const parsed = computed(() => songFileParts(model.value.plain))
 const variants = computed(() => parsed.value?.variants ?? [])
 /**
@@ -217,19 +245,69 @@ function toggleRepeat(id) {
  * Esc возвращает лист как был.
  */
 const preview = ref(null) // { model, id } — id фантома-копии в model
-const viewModel = computed(() => preview.value?.model || model.value)
+const viewModel = computed(() => {
+  // Пометка модуляции — аккорд в скобках, но надписью над строкой не рисуется:
+  // её показывает плашка части. Номера аккордов при этом не меняются
+  const m = preview.value?.model || model.value
+  return { ...m, chords: m.chords.filter((c) => !isModChord(c)) }
+})
 
 const partViews = computed(() => {
   const variant = variants.value[variantIndex.value] || variants.value[0]
   if (!variant) return []
   return variant.parts.map((part) => ({
     part,
+    // Пометка модуляции части: { mod, index } — index 0 у первой части варианта
+    mod: part.lines[0] ? modAt(part.lines[0].start) : null,
     view: partView(viewModel.value.plain, viewModel.value.chords, part, { expanded: expandedRepeats.value }),
   }))
 })
 
 const suggestions = computed(() => songChordsByFrequency(props.text).slice(0, 12))
-const diatonic = computed(() => diatonicChords(model.value.chords[0]?.text))
+const diatonic = computed(() => diatonicChords(model.value.chords.find((c) => !isModChord(c))?.text))
+
+/** Строки, где слогов не столько, сколько в образце: вычисленные аккорды — проверить. */
+const DOUBTFUL_TITLE = 'Слогов не столько, сколько в первом куплете — проверьте аккорды строки'
+const isDoubtful = (src) => {
+  const at = Number(src)
+  return effective.value.doubtful.some((r) => at >= r.start && at < r.end)
+}
+
+/** Пометка модуляции части по началу её первой строки. */
+const modAt = (start) => effective.value.mods.find((m) => m.start === start)
+
+/** Подпись плашки модуляции: «+2 → E» — тональность по первому аккорду части. */
+function partModulation(pv) {
+  const lines = pv.part.lines
+  const entry = lines[0] && modAt(lines[0].start)
+  if (!entry?.mod) return ''
+  const end = lines[lines.length - 1].end
+  const first = model.value.chords.find((c) => c.at >= lines[0].start && c.at <= end && !isModChord(c))
+  const key = first ? songKey(`{${chordToEnglish(first.text)}}`, 0, false, true) : ''
+  return modulationLabel(entry.mod, key)
+}
+
+/**
+ * Шаг модуляции кнопками «−»/«+» перескакивает ноль: нулевая модуляция
+ * бессмысленна, а снятие пометки — отдельная кнопка «✕». Без перескока с +1
+ * «−» снимал бы пометку вместе со строкой, и до −1 было бы не дойти.
+ */
+const stepMod = (value, d) => (value + d === 0 ? value + 2 * d : value + d)
+
+/**
+ * Модуляция части: пометка `{mod:±N}` в начале её первой строки; 0 — снять.
+ * Открытая всплывашка сначала закрывается: пометка — «аккорд» в начале части
+ * и сдвигает номера аккордов, которые всплывашка держит.
+ */
+function setModulation(pv, value) {
+  const start = pv.part.lines[0]?.start
+  if (start === undefined) return
+  const apply = () => change(setPartMod(model.value, start, value))
+  if (!popup.value) return apply()
+  closePopup()
+  // closePopup сводит проходы в nextTick — пометка ставится после него
+  nextTick().then(() => nextTick()).then(apply)
+}
 
 /**
  * Раздвинуть текст под кластером — только когда надписей над строкой больше
@@ -249,6 +327,8 @@ const chordClass = (c) => ({
   // поверх висит его увеличенная копия (hand). В предпросмотре фантомов два:
   // сам аккорд на старом месте и копия на новом
   phantom: Boolean(drag.value) && (c.id === drag.value.id || c.id === preview.value?.id),
+  // Вычислен из первого куплета, в тексте его нет — бледнее записанных
+  inherited: Boolean(c.inherited),
   selected: popup.value?.chord?.id === c.id,
 })
 
@@ -406,7 +486,7 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe, .stage-direction')) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .variant-tabs, .loupe, .stage-direction, .modulation-line, .modulation-add')) return null
   // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
   // высоте которой клик: колонка шириной по самой длинной строке, и клик
   // «в конец строки» правее неё иначе пропадал бы
@@ -1080,14 +1160,15 @@ function closePopup() {
   // моменту уже пришла в props, и сведение не затрёт её старым текстом
   if (p) {
     nextTick(() => {
-      const normalized = normalizePasses(model.value)
-      if (serialize(normalized) !== props.text) change(normalized, p.group)
+      // change сам не пишет, если после сжатия текст не изменился
+      change(normalizePasses(model.value), p.group)
     })
   }
 }
 
 function change(next, group) {
-  emit('change', serialize(next), group)
+  const text = serialize(compactModel(next, effective.value.inherited))
+  if (text !== props.text) emit('change', text, group)
 }
 
 /**
@@ -1212,6 +1293,62 @@ html.dark .loupe :deep(.lifted) {
 .measuring :deep(.chord) {
   scale: none !important;
   translate: none !important;
+}
+/* Модуляция: кнопки рядом с плашкой над частью */
+.modulation-line {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.mod-btn,
+.mod-add {
+  font: inherit;
+  font-size: 0.8rem;
+  line-height: 1.2;
+  border: 1px solid var(--border-color);
+  border-radius: 0.375rem;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.mod-btn { min-width: 1.6rem; padding: 0.05rem 0.3rem; }
+.mod-btn:hover:not(:disabled),
+.mod-add:hover { border-color: var(--primary); color: var(--primary); }
+.mod-btn:disabled { opacity: 0.4; cursor: default; }
+/* «+ модуляция» висит в промежутке над частью и высоты не занимает: иначе
+   каждая часть ради редкой пометки отъезжала бы вниз */
+.modulation-add {
+  position: relative;
+  height: 0;
+  margin-left: calc(var(--label-col) + 0.667rem);
+}
+.mod-add {
+  position: absolute;
+  bottom: 0.45rem;
+  left: 0;
+  padding: 0 0.4rem;
+  border-style: dashed;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+/* На ноутбуке — при наведении на часть или на саму кнопку; на телефоне
+   наведения нет — видна всегда, но бледно */
+.modulation-add:hover .mod-add,
+.mod-add:focus-visible,
+.modulation-add:has(+ .song-part:hover) .mod-add { opacity: 0.8; }
+@media (hover: none) {
+  .mod-add { opacity: 0.45; }
+}
+/* Вычисленный из первого куплета аккорд: в тексте его нет, он следует за
+   образцом. Бледнее записанного; тронешь — строка запишется целиком */
+.content :deep(.inherited) {
+  opacity: 0.5;
+}
+/* Строка, где слогов не столько, сколько в образце: вычисленные аккорды
+   могли встать не на свой слог — подложка просит проверить */
+.content :deep(.doubtful) {
+  background: color-mix(in srgb, #f59e0b 22%, transparent);
 }
 /* Фантом: схваченный аккорд остаётся в раскладке на своём (в предпросмотре —
    на новом) месте полупрозрачным. Размер у него прежний — текст не дёргается */
