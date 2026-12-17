@@ -11,7 +11,8 @@
  * Единица работы — песня. Статусы:
  *   free      — свободна, взять может любой помощник
  *   claimed   — взята в работу (`assignee` — ключ помощника); править и сдавать может только он
- *   submitted — сдана; снова взять может только тот же помощник или админ её освободит
+ *   submitted — сдана (`assignee` — кто сдал); взять снова может любой помощник —
+ *               автор доработать, другой исправить ошибку (решение пользователя)
  *
  * Каждая запись песни несёт `rev` — номер версии. Сдача указывает `rev`, с
  * которого человек начинал, и отклоняется, если строку успели изменить: чужая
@@ -143,7 +144,8 @@ function syncHandle(db, req, now) {
     if (song.status === 'claimed' && owner) {
       return { response: { ok: true, song: syncPublicSong(db, song, me, true) }, changed: changed }
     }
-    if (song.status === 'claimed' || (song.status === 'submitted' && !owner && !admin)) {
+    // Сданную берёт любой — исправить чужую ошибку; размечаемую прямо сейчас — нет
+    if (song.status === 'claimed') {
       return { response: syncError('taken', 'Песню уже взял(а) ' + syncHelperName(db, song.assignee)), changed: changed }
     }
     song.status = 'claimed'

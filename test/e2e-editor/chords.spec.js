@@ -244,7 +244,12 @@ test.describe('окно аккорда', () => {
       await click(page, await center(labels.nth(i)))
       const btn = await removeBtn(page).boundingBox()
       for (let j = 0; j < count; j++) {
-        if (j !== i) expect(overlaps(btn, await labels.nth(j).boundingBox()), `аккорд ${i}: кружок на надписи ${j}`).toBe(false)
+        if (j === i) continue
+        const other = await labels.nth(j).boundingBox()
+        expect(overlaps(btn, other), `аккорд ${i}: кружок на надписи ${j}`).toBe(false)
+        // Нажимается кружок шире, чем виден (::before): тап по соседу не должен в него попасть
+        const tap = await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('.chord-remove')), { x: other.x + other.width / 2, y: other.y + other.height / 2 })
+        expect(tap, `аккорд ${i}: тап по надписи ${j} попадает в «✕»`).toBe(false)
       }
       const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getAttribute('aria-label'), { x: btn.x + btn.width / 2, y: btn.y + btn.height / 2 })
       expect(hit, `аккорд ${i}: кружок закрыт`).toBe('Снять аккорд')

@@ -2,7 +2,7 @@
   <div
     ref="host"
     class="sheet-host"
-    :class="{ readonly, 'drag-active': drag?.active }"
+    :class="{ readonly, 'drag-active': drag?.active, 'popup-open': popup }"
     @pointermove="onHover"
     @pointerleave="onLeave"
     @pointerdown="onPointerDown"
@@ -154,6 +154,7 @@
     <button
       v-if="removeAt"
       class="chord-remove"
+      :class="{ tight: removeAt.tight }"
       :style="{ left: `${removeAt.x}px`, top: `${removeAt.y}px` }"
       aria-label="Снять аккорд"
       title="Снять аккорд"
@@ -1184,7 +1185,11 @@ function placePopup({ scroll = false } = {}) {
  * плотной строке справа и слева стоят соседи, а над первой строкой — шапка.
  */
 const removeAt = ref(null)
-const REMOVE_SIZE = 24
+const REMOVE_SIZE = 18
+/** Пустота между надписью и кружком сверху: «приподнят», но ещё у своего аккорда */
+const REMOVE_LIFT = 10
+/** Область нажатия вокруг кружка — `.chord-remove::before` (18 + 2 × 7) */
+const REMOVE_HIT = 32
 function placeRemove() {
   const p = popup.value
   const label = p && p.mode === 'edit' && p.id != null && sheet.value?.querySelector('.chord-label.selected, .selected')
@@ -1207,16 +1212,22 @@ function placeRemove() {
   const gap = 4
   const midY = r.top + r.height / 2
   const candidates = [
-    { x: r.left + r.width / 2, y: r.top - half - gap },
+    { x: r.left + r.width / 2, y: r.top - half - REMOVE_LIFT },
     { x: r.right + half + gap, y: midY },
     { x: r.left - half - gap, y: midY },
     { x: r.left + r.width / 2, y: r.bottom + half + gap },
   ]
-  const hits = (c, q) => q.left < c.x + half && q.right > c.x - half && q.top < c.y + half && q.bottom > c.y - half
-  const free = (c) => c.y - half >= viewTop && c.y + half <= viewBottom
+  // Соседей и окно проверяем по области нажатия (::before), а не по видимому
+  // кружку: иначе тап по соседнему аккорду попадал бы в «✕» и снимал открытый
+  const reach = REMOVE_HIT / 2
+  const hits = (c, q, h) => q.left < c.x + h && q.right > c.x - h && q.top < c.y + h && q.bottom > c.y - h
+  const free = (c, h) => c.y - half >= viewTop && c.y + half <= viewBottom
     && c.x - half >= 0 && c.x + half <= window.innerWidth
-    && !(pop && hits(c, pop)) && !others.some((q) => hits(c, q))
-  removeAt.value = candidates.find(free) || candidates[0]
+    && !(pop && hits(c, pop, h)) && !others.some((q) => hits(c, q, h))
+  // В тесноте запаса нет нигде — тогда хотя бы видимый кружок не на соседе
+  const at = candidates.find((c) => free(c, reach)) || candidates.find((c) => free(c, half)) || candidates[0]
+  // Область нажатия ужимается до видимого кружка, если с запасом места нет
+  removeAt.value = { ...at, tight: !free(at, reach) }
 }
 watch(partViews, () => nextTick(placeRemove))
 watch(popup, (p) => { if (!p) removeAt.value = null })
@@ -1379,26 +1390,33 @@ html.dark .loupe :deep(.lifted) {
 }
 /* Место над первой строкой: кружку «✕» над её аккордом иначе мешала бы шапка */
 .song-sheet { padding-top: 1.25rem; }
-/* Кружок «✕» над открытым аккордом: под палец, но не на соседей */
+/* Кружок «✕» над открытым аккордом: маленький тонкий контур (решение
+   пользователя, вариант A), но нажимается по области около 32px — ::before */
 .chord-remove {
   position: fixed;
   z-index: 21;
-  width: 24px;
-  height: 24px;
+  width: 18px;
+  height: 18px;
   translate: -50% -50%;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  font: 600 12px/1 system-ui, sans-serif;
+  font: 600 10px/1 system-ui, sans-serif;
   color: var(--danger);
   background: var(--bg);
-  border: 1.5px solid var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 70%, transparent);
   border-radius: 999px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
   cursor: pointer;
   touch-action: manipulation;
 }
+.chord-remove::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+}
+.chord-remove.tight::before { inset: 0; }
 .chord-remove:hover { background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 /* Модуляция: кнопки рядом с плашкой над частью */
 .modulation-line {
@@ -1455,6 +1473,11 @@ html.dark .loupe :deep(.lifted) {
 @media (hover: none) {
   .mod-add { opacity: 0.45; }
 }
+/* Пока открыт аккорд или его тащат, «+ модуляция» не нужна и только
+   заслоняет надписи над строкой — скрыта совсем, и на телефоне тоже */
+.popup-open .mod-add,
+.drag-active .mod-add { visibility: hidden; }
+
 /* Вычисленный из первого куплета аккорд: в тексте его нет, он следует за
    образцом. Бледнее записанного; тронешь — строка запишется целиком */
 .content :deep(.inherited) {

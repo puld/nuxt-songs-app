@@ -34,7 +34,11 @@
             <template v-if="state.mode === 'sync'">
               <span v-if="s.status === 'claimed' && s.mine" class="mark mine" title="У вас в работе">✎</span>
               <span v-else-if="s.status === 'claimed'" class="mark taken" :title="`В работе: ${s.assignee}`">{{ initials(s.assignee) }}</span>
-              <span v-else-if="s.status === 'submitted'" class="mark done" :title="`Сдана: ${s.assignee}`">✓</span>
+              <!-- Сданная — галочка и кто сдал последним, как у песни в работе -->
+              <template v-else-if="s.status === 'submitted'">
+                <span class="mark done" :title="`Сдана: ${s.assignee}`">✓</span>
+                <span class="mark taken" :title="`Сдана: ${s.assignee}`">{{ initials(s.assignee) }}</span>
+              </template>
             </template>
             <span v-else-if="s.hasChords" class="mark done" title="Есть аккорды">✓</span>
           </li>
@@ -76,8 +80,8 @@
           <h1>#{{ currentSong.number }} {{ currentSong.title }}</h1>
           <template v-if="state.mode === 'sync'">
             <span class="status" :class="{ mine: editable }">{{ statusText(currentSong) }}</span>
-            <button v-if="canClaim(currentSong)" class="primary" :disabled="state.sync.busy" @click="claimSong(currentSong.name)">
-              Взять в работу
+            <button v-if="canClaim(currentSong)" class="primary" :disabled="state.sync.busy" @click="onClaim(currentSong)">
+              {{ isFix(currentSong) ? 'Взять на исправление' : 'Взять в работу' }}
             </button>
             <template v-if="editable">
               <button class="icon-button" :disabled="!canUndo" title="Отменить последнее действие (Ctrl+Z)" aria-label="Отменить последнее действие" @click="undo">↶</button>
@@ -280,7 +284,14 @@ const visibleSongs = computed(() => {
   })
 })
 
-const canClaim = (s) => s.status === 'free' || (s.status === 'submitted' && s.mine)
+/** Сданную песню может взять любой помощник — чужую, чтобы исправить ошибку. */
+const canClaim = (s) => s.status === 'free' || s.status === 'submitted'
+const isFix = (s) => s.status === 'submitted' && !s.mine
+
+function onClaim(s) {
+  if (isFix(s) && !confirm(`Песню сдал(а) ${s.assignee}. Взять на исправление? Пока вы правите, песня числится за вами, а в списке — ваше имя.`)) return
+  claimSong(s.name)
+}
 
 function statusText(s) {
   if (s.status === 'free') return 'Свободна'
@@ -291,7 +302,7 @@ function statusText(s) {
 function readonlyReason(s) {
   if (s.status === 'free') return 'возьмите песню в работу, чтобы ставить аккорды'
   if (s.status === 'claimed') return `песню размечает ${s.assignee}`
-  return s.mine ? 'песня сдана; чтобы поправить, возьмите её снова' : `песню сдал(а) ${s.assignee}`
+  return s.mine ? 'песня сдана; чтобы поправить, возьмите её снова' : `песню сдал(а) ${s.assignee}; нашли ошибку — возьмите на исправление`
 }
 
 const initials = (name) => (name || '?').slice(0, 2)

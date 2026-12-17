@@ -126,12 +126,20 @@ describe('submit', () => {
     expect(call('k-ivan', 'submit', { name: '0003.txt', rev, text: marked }).response.code).toBe('forbidden')
   })
 
-  it('сданную может снова взять автор, но не другой помощник', () => {
+  it('сданную может снова взять автор', () => {
     const rev = call('k-anna', 'claim', { name: '0003.txt' }).response.song.rev
     call('k-anna', 'submit', { name: '0003.txt', rev, text: marked })
-    expect(call('k-ivan', 'claim', { name: '0003.txt' }).response.code).toBe('taken')
     const again = call('k-anna', 'claim', { name: '0003.txt' }).response
     expect(again).toMatchObject({ ok: true, song: { status: 'claimed', text: marked } })
+  })
+
+  it('сданную чужую может взять на исправление другой помощник — с аккордами автора', () => {
+    const rev = call('k-anna', 'claim', { name: '0003.txt' }).response.song.rev
+    call('k-anna', 'submit', { name: '0003.txt', rev, text: marked })
+    const fix = call('k-ivan', 'claim', { name: '0003.txt' }).response
+    expect(fix).toMatchObject({ ok: true, song: { status: 'claimed', assignee: 'Иван', mine: true, text: marked } })
+    // Теперь песня у Ивана: Анна её не перехватит, пока он правит
+    expect(call('k-anna', 'claim', { name: '0003.txt' }).response).toMatchObject({ ok: false, code: 'taken', error: expect.stringContaining('Иван') })
   })
 })
 

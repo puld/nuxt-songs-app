@@ -123,6 +123,8 @@ test('ноль модуляции уходит при следующей пра�
   await click(page, leftHalf(await charBox(page, 'сами', 0, 0)))
   await chordInput(page).fill('Am')
   await expect(page.locator('main .modulation-line')).toHaveCount(0)
+  // Пока окно аккорда открыто, «+ модуляция» скрыта — считаем после закрытия
+  await page.keyboard.press('Escape')
   await expect(addMod(page)).toHaveCount(3)
 })
 
@@ -149,18 +151,34 @@ test('ноль модуляции гаснет от нажатия мимо ст
   expect(songOf(await savedFile(page))).toBe(SONG)
 })
 
+test('пока открыт аккорд, «+ модуляция» над частью скрыта — и при наведении', async ({ page }) => {
+  const add = addModAbove(page, 2)
+  await verse(page, 2).hover()
+  await expect(add).toHaveCSS('opacity', '0.8')
+  await click(page, await center(verse(page, 2).locator('.chord-label').first()))
+  await expect(popup(page)).toBeVisible()
+  await verse(page, 2).hover()
+  await expect(add).toBeHidden()
+  await page.keyboard.press('Escape')
+  await verse(page, 2).hover()
+  await expect(add).toBeVisible()
+})
+
 test('строка с другим числом слогов подсвечена для проверки', async ({ page }) => {
   await expect(verse(page, 4).locator('.doubtful').first()).toBeVisible()
   await expect(verse(page, 3).locator('.doubtful')).toHaveCount(0)
 })
 
 test('модуляция при открытой всплывашке: окно закрывается, набранный аккорд на месте', async ({ page }) => {
+  // «+ модуляция» при открытом окне скрыта, а строка уже поставленной модуляции — нет
+  await addModAbove(page, 3).click()
   await click(page, leftHalf(await charBox(page, 'сами', 0, 0)))
   await chordInput(page).fill('Am')
-  await addModAbove(page, 3).click()
+  await page.getByRole('button', { name: 'Модуляция выше' }).click()
   await expect(popup(page)).toHaveCount(0)
   const file = songOf(await savedFile(page))
-  expect(file).toContain('3. {mod:+1}Люди вечно\n')
-  // Строку тронули до модуляции — она записана как звучит, вычисленный F с ней
-  expect(file).toContain('{Am}са{F}ми')
+  expect(file).toContain('3. {mod:+2}Люди вечно\n')
+  // Строку тронули при модуляции +1 — записана как звучала: вычисленный F стал
+  // F#; следующий шаг модуляции записанные аккорды уже не сдвигает
+  expect(file).toContain('{Am}са{F#}ми')
 })
