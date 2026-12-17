@@ -34,9 +34,9 @@
                дойти до −1 -->
           <div v-else-if="(pv.mod?.mod || isZeroMod(pv)) && !readonly" class="modulation-line">
             <span class="mod-caption">Модуляция:</span>
-            <button class="mod-btn" aria-label="Модуляция ниже" :disabled="pv.mod.mod <= -11" @pointerdown.stop @click="stepModulation(pv, -1)">−</button>
+            <button class="mod-btn" aria-label="Модуляция ниже" :disabled="pv.mod.mod <= MOD_MIN" @pointerdown.stop @click="stepModulation(pv, -1)">−</button>
             <span class="modulation-note mod-value">{{ pv.mod.mod ? partModulation(pv) : '0' }}</span>
-            <button class="mod-btn" aria-label="Модуляция выше" :disabled="pv.mod.mod >= 11" @pointerdown.stop @click="stepModulation(pv, 1)">+</button>
+            <button class="mod-btn" aria-label="Модуляция выше" :disabled="pv.mod.mod >= MOD_MAX" @pointerdown.stop @click="stepModulation(pv, 1)">+</button>
             <button class="mod-btn mod-remove" :class="{ hidden: !pv.mod.mod }" aria-label="Убрать модуляцию" title="Убрать модуляцию" @pointerdown.stop @click="setModulation(pv, 0)">✕</button>
           </div>
           <!-- Нет модуляции: бледная кнопка в промежутке над частью (не в первой
@@ -175,7 +175,7 @@ import { partView, nearestBoundary, passRepeatIds } from '../../../lib/chordEdit
 import { touchIntent, nearestChordWithin, loupePlacement, loupeOffset, LOUPE_ANCHOR_Y, popupPlacement, startDrag, dragPoint, acceptDrag, moveDrag, reflowDrag, shiftDrag } from '../../../lib/chordEditGesture.js'
 import { planChordShifts, CHORD_GAP } from '../../../lib/chordLayout.js'
 import { songChordsByFrequency, diatonicChords } from '../../../lib/chordSuggest.js'
-import { effectiveModel, compactModel, setPartMod, isModChord, modulationLabel } from '../../../lib/chordInherit.js'
+import { effectiveModel, compactModel, setPartMod, isModChord, modulationLabel, MOD_MIN, MOD_MAX } from '../../../lib/chordInherit.js'
 import { chordToEnglish } from '../../../lib/chordNotation.js'
 import { songKey } from '../../../lib/transpose.js'
 import ChordPopup from './ChordPopup.vue'

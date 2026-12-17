@@ -12,8 +12,13 @@ describe('checkModulationMarks', () => {
     expect(check('Припев: {mod:-2}Слава')).toEqual([])
   })
 
+  it('диапазон −5…+6: каждая тональность по разу', () => {
+    expect(check('3. {mod:+6}Восхвалите')).toEqual([])
+    expect(check('3. {mod:-5}Восхвалите')).toEqual([])
+  })
+
   it('без знака, ноль или слишком далеко — ошибка', () => {
-    for (const bad of ['{mod:1}', '{mod:+0}', '{mod:+12}', '{mod: +1}', '{MOD:+1}']) {
+    for (const bad of ['{mod:1}', '{mod:+0}', '{mod:+12}', '{mod:+7}', '{mod:-6}', '{mod:+11}', '{mod:-11}', '{mod: +1}', '{MOD:+1}']) {
       const errors = check(`3. ${bad}Восхвалите`)
       expect(errors).toHaveLength(1)
       expect(errors[0].message).toMatch(/со знаком/)

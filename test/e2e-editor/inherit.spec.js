@@ -100,6 +100,21 @@ test('«−» с +1 — ноль: пометки в файле нет, стро�
   expect(songOf(await savedFile(page))).toBe(SONG)
 })
 
+test('модуляция в пределах −5…+6: на краях кнопка шага гаснет, подпись верная', async ({ page }) => {
+  await addModAbove(page, 2).click()
+  const value = page.locator('main .mod-value')
+  const up = page.getByRole('button', { name: 'Модуляция выше' })
+  const down = page.getByRole('button', { name: 'Модуляция ниже' })
+  for (let i = 0; i < 5; i++) await up.click()
+  await expect(value).toHaveText('+6 → F♯')
+  await expect(up).toBeDisabled()
+  expect(songOf(await savedFile(page))).toContain('2. {mod:+6}Папа')
+  for (let i = 0; i < 11; i++) await down.click()
+  await expect(value).toHaveText('−5 → G')
+  await expect(down).toBeDisabled()
+  expect(songOf(await savedFile(page))).toContain('2. {mod:-5}Папа')
+})
+
 test('ноль модуляции уходит при следующей правке песни', async ({ page }) => {
   await addModAbove(page, 2).click()
   await page.getByRole('button', { name: 'Модуляция ниже' }).click()
