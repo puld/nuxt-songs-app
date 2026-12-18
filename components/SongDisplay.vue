@@ -89,10 +89,15 @@ const activeVariantBody = computed(() => {
 /**
  * Части варианта с вычисленными аккордами: строка следующего куплета без
  * своих аккордов получает аккорды первого, пометки модуляции `{mod:±N}`
- * снимаются и сдвигают вычисленное (см. `lib/chordInherit.js`). Первым шагом,
+ * снимаются и сдвигают вычисленное, после куплета в новой тональности
+ * встаёт копия припева (см. `lib/chordInherit.js`). Первым шагом,
  * до упрощения и сдвига тональности: дальше части обрабатываются как обычно.
  */
-const resolvedBody = computed(() => resolveBody(activeVariantBody.value))
+const resolvedBody = computed(() => resolveBody(activeVariantBody.value, {
+  // Копия припева в новой тональности — только при показанных аккордах:
+  // без них это повтор текста, который в сборнике напечатан один раз
+  choruses: settings.chordsVisible,
+}))
 
 /** Есть ли в варианте модуляция — тогда знаки выбираются по тональности каждой части. */
 const hasModulation = computed(() => resolvedBody.value.some((item) => item.offset))

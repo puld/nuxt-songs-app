@@ -477,6 +477,39 @@ test.describe('Аккорды: следующие куплеты и модуля
     expect(await labels(verse(page, 3))).toEqual(SONGS.MODULATION.modulatedGerman)
   })
 
+  const chorus = (page) => page.locator('.song-sheet > .song-part.chorus')
+  const partLabels = (page) => page.locator('.song-sheet > .song-part .part-label').allTextContents()
+
+  test('после куплета в новой тональности — копия припева со сдвинутыми аккордами', async ({ page }) => {
+    await enableChords(page)
+    await gotoSong(page, SONGS.MODULATION.n)
+
+    expect(await partLabels(page)).toEqual(['1.', 'Припев:', '2.', '3.', 'Припев:'])
+    expect(await labels(chorus(page).nth(1))).toEqual(SONGS.MODULATION.chorusCopy)
+    // Модуляция у копии не повторяется: она уже показана над третьим куплетом
+    await expect(page.locator('.modulation-line')).toHaveCount(1)
+  })
+
+  test('пометка в конце последнего куплета: куплет как был, припев после него выше', async ({ page }) => {
+    await enableChords(page)
+    await gotoSong(page, SONGS.CHORUS_END_MOD.n)
+
+    expect(await partLabels(page)).toEqual(['1.', 'Припев:', '2.', '3.', 'Припев:'])
+    expect(await labels(verse(page, 3))).toEqual(SONGS.CHORUS_END_MOD.lastVerse)
+    expect((await labels(chorus(page).nth(1))).slice(0, 3)).toEqual(SONGS.CHORUS_END_MOD.copyFirst)
+    // Строка модуляции — над копией припева, а не над куплетом
+    await expect(page.locator('.modulation-line + .song-part .part-label')).toHaveText('Припев:')
+    await expect(page.locator('.modulation-note')).toHaveText(/^Модуляция \+1 → /)
+    await expect(page.locator('.song-sheet')).not.toContainText('mod:')
+  })
+
+  test('без показа аккордов копии припева нет — текст как в сборнике', async ({ page }) => {
+    await gotoSong(page, SONGS.CHORUS_END_MOD.n)
+    await expect(chorus(page)).toHaveCount(1)
+    await gotoSong(page, SONGS.MODULATION.n)
+    await expect(chorus(page)).toHaveCount(1)
+  })
+
   test('без показа аккордов нет ни надписей, ни плашки, ни пометки', async ({ page }) => {
     await gotoSong(page, SONGS.MODULATION.n)
 

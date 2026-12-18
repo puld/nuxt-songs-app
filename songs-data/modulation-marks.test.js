@@ -35,4 +35,21 @@ describe('checkModulationMarks', () => {
   it('аккорды пометкой не считаются', () => {
     expect(check('1. {C}Раз {modest}два')).toHaveLength(0)
   })
+
+  it('в конце последнего куплета при припеве выше — без ошибок', () => {
+    expect(check('#1 П\n\n1. {C}Раз\n\nПрипев:\n{Am}Слава\n\n2. Два\nтри{G}{mod:+1}\n')).toEqual([])
+    // последний куплет варианта «(а)» — дальше начинается вариант «(б)»
+    expect(check('(а)\n1. Раз\nПрипев: Слава\n2. Два{mod:+1}\n\n(б)\n1. Раз')).toEqual([])
+  })
+
+  it('в конце не последней части — ошибка', () => {
+    const errors = check('1. Раз\nПрипев: Слава\n2. Два{mod:+1}\n\n3. Три')
+    expect(errors).toEqual([expect.objectContaining({ line: 3 })])
+    expect(errors[0].message).toMatch(/не последняя часть/)
+  })
+
+  it('в конце припева или без припева выше — ошибка', () => {
+    expect(check('1. Раз\nПрипев: Слава{mod:+1}')[0].message).toMatch(/только после последнего куплета/)
+    expect(check('1. Раз\n2. Два{mod:+1}')[0].message).toMatch(/припева выше нет/)
+  })
 })

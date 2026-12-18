@@ -125,6 +125,52 @@
               </template>
             </div>
           </div>
+          <!-- После последнего куплета — модуляция припева, который поётся
+               после него: пометка в конце куплета (решение пользователя).
+               Строка та же, что над частью; без пометки — бледная кнопка -->
+          <template v-if="endMark && pi === partViews.length - 1">
+            <div v-if="readonly && endMark.endMod" class="modulation-line">
+              <span class="modulation-note">Модуляция {{ endModulation }}</span>
+            </div>
+            <div v-else-if="!readonly && (endMark.endMod || isZeroEnd)" class="modulation-line end-mod">
+              <span class="mod-caption">Модуляция припева:</span>
+              <button class="mod-btn" aria-label="Модуляция припева ниже" :disabled="endMark.endMod <= MOD_MIN" @pointerdown.stop @click="stepEnd(-1)">−</button>
+              <span class="modulation-note mod-value">{{ endMark.endMod ? endModulation : '0' }}</span>
+              <button class="mod-btn" aria-label="Модуляция припева выше" :disabled="endMark.endMod >= MOD_MAX" @pointerdown.stop @click="stepEnd(1)">+</button>
+              <button class="mod-btn mod-remove" :class="{ hidden: !endMark.endMod }" aria-label="Убрать модуляцию припева" title="Убрать модуляцию припева" @pointerdown.stop @click="setEnd(0)">✕</button>
+            </div>
+            <div v-else-if="!readonly" class="modulation-add after">
+              <button class="mod-add" aria-label="Добавить модуляцию припева" title="Последний припев — в другой тональности" @pointerdown.stop @click="setEnd(1)">+ модуляция припева</button>
+            </div>
+          </template>
+          <!-- Копия припева в новой тональности: аккорды первого припева со
+               сдвигом. Только для просмотра — без data-*, нажатия до неё не
+               доходят; правят первый припев -->
+          <div
+            v-for="copy in copiesAfter(pi)"
+            :key="`copy-${pi}`"
+            class="song-part chorus chorus-copy with-chords"
+            :title="COPY_TITLE"
+          >
+            <span class="part-label chorus-label">Припев:</span>
+            <div class="content">
+              <template v-for="(t, ti) in copy.view.tokens" :key="ti">
+                <span v-if="t.kind === 'char'" :class="t.cls">{{ t.ch }}</span>
+                <br v-else-if="t.kind === 'br'" />
+                <span v-else-if="t.kind === 'sep'" class="copy-sep"> </span>
+                <span v-else-if="t.kind === 'remark'" class="stage-direction">{{ t.text }}</span>
+                <span v-else-if="t.kind === 'repeat-toggle'" class="repeat-marker">{{ t.text }}</span>
+                <span v-else-if="t.kind === 'pass'" class="pass-label">{{ t.n }}-й</span>
+                <template v-else>
+                  <template v-for="c in t.chords" :key="c.id">
+                    <span v-if="c.inline" class="chord">{{ chordLabel(c, t.bare) }}</span>
+                    <i v-else class="chord-label" aria-hidden="true">{{ chordLabel(c, t.bare) }}</i>
+                  </template>
+                  <span v-if="hasGap(t)" class="pause-gap" :class="{ 'in-word': !t.pause }"></span>
+                </template>
+              </template>
+            </div>
+          </div>
           </template>
         </div>
       </div>
@@ -295,6 +341,55 @@ const isDoubtful = (src) => {
 /** Пометка модуляции части по началу её первой строки. */
 const modAt = (start) => effective.value.mods.find((m) => m.start === start)
 
+/** Тональность по первому аккорду: «E», «B♭» — для подписи модуляции. */
+const keyOf = (chord) => (chord ? songKey(`{${chordToEnglish(chord.text)}}`, 0, false, true) : '')
+
+/**
+ * Копии припева в новой тональности (`impliedChoruses`) открытого варианта —
+ * для показа: аккорды первого припева со сдвигом в координатах его строк.
+ * id отрицательные: со своими аккордами листа не пересекаются.
+ */
+const COPY_TITLE = 'Припев в новой тональности — аккорды первого припева со сдвигом. Править — в первом припеве'
+const shownVariant = computed(() => (variants.value[variantIndex.value] ? variantIndex.value : 0))
+const copyViews = computed(() => {
+  const variant = variants.value[shownVariant.value]
+  if (!variant) return []
+  return effective.value.choruses
+    .filter((c) => c.variant === shownVariant.value)
+    .map((c, k) => {
+      const part = variant.parts[c.source]
+      const chords = c.lines
+        .flatMap((line, j) => line.chords.map((ch) => ({ ...ch, at: ch.at + part.lines[j].start })))
+        .map((ch, n) => ({ ...ch, id: -1 - n - 1000 * k }))
+      return { ...c, view: partView(model.value.plain, chords, part) }
+    })
+})
+const copiesAfter = (pi) => copyViews.value.filter((c) => c.after === pi)
+
+/**
+ * Пометка в конце последнего куплета — модуляция припева после него. Только
+ * когда этот припев подразумевается: последняя часть — куплет, выше в
+ * варианте есть припев с аккордами (иначе сдвигать нечего; то же правило у
+ * линтера, songs-data/modulation-marks.js).
+ */
+const endMark = computed(() => {
+  const variant = variants.value[shownVariant.value]
+  const last = variant?.parts.at(-1)
+  if (!last?.lines.length || last.type !== 'verse') return null
+  const chorus = variant.parts.find((p) => p.type === 'chorus')
+  if (!chorus?.lines.length) return null
+  const from = chorus.lines[0].start
+  const to = chorus.lines.at(-1).end
+  if (!model.value.chords.some((c) => c.at >= from && c.at <= to && !isModChord(c))) return null
+  return modAt(last.lines[0].start) || null
+})
+const endModulation = computed(() => {
+  if (!endMark.value?.endMod) return ''
+  const copy = copiesAfter(partViews.value.length - 1)[0]
+  const first = copy?.lines.flatMap((l) => l.chords)[0]
+  return modulationLabel(endMark.value.endMod, keyOf(first))
+})
+
 /** Подпись плашки модуляции: «+2 → E» — тональность по первому аккорду части. */
 function partModulation(pv) {
   const lines = pv.part.lines
@@ -302,8 +397,7 @@ function partModulation(pv) {
   if (!entry?.mod) return ''
   const end = lines[lines.length - 1].end
   const first = model.value.chords.find((c) => c.at >= lines[0].start && c.at <= end && !isModChord(c))
-  const key = first ? songKey(`{${chordToEnglish(first.text)}}`, 0, false, true) : ''
-  return modulationLabel(entry.mod, key)
+  return modulationLabel(entry.mod, keyOf(first))
 }
 
 /**
@@ -314,7 +408,8 @@ function partModulation(pv) {
  * возвращает — иначе удалённый аккорд или отмена правки воскрешали бы «0».
  */
 const zeroMod = ref(null)
-const isZeroMod = (pv) => zeroMod.value !== null && zeroMod.value.start === pv.part.lines[0]?.start
+const isZeroMod = (pv) => zeroMod.value !== null && !zeroMod.value.end && zeroMod.value.start === pv.part.lines[0]?.start
+const isZeroEnd = computed(() => Boolean(zeroMod.value?.end) && zeroMod.value.start === endMark.value?.end)
 watch(() => props.text, (text) => {
   if (zeroMod.value && text !== zeroMod.value.text) zeroMod.value = null
 })
@@ -333,10 +428,23 @@ function stepModulation(pv, d) {
 function setModulation(pv, value, keepLine = false) {
   const start = pv.part.lines[0]?.start
   if (start === undefined) return
+  setMark(start, value, keepLine, false)
+}
+
+/** Модуляция припева после последнего куплета: пометка в конце куплета. */
+function setEnd(value, keepLine = false) {
+  if (endMark.value) setMark(endMark.value.end, value, keepLine, true)
+}
+function stepEnd(d) {
+  const next = (endMark.value?.endMod || 0) + d
+  setEnd(next, next === 0)
+}
+
+function setMark(at, value, keepLine, end) {
   const apply = () => {
-    const next = setPartMod(model.value, start, value)
+    const next = setPartMod(model.value, at, value, { end })
     zeroMod.value = keepLine
-      ? { start, text: serialize(compactModel(next, effective.value.inherited)) }
+      ? { start: at, end, text: serialize(compactModel(next, effective.value.inherited)) }
       : null
     change(next)
   }
@@ -523,7 +631,7 @@ watch([partViews, drag], scheduleLayout)
  */
 function hitTest(clientX, clientY) {
   const el = document.elementFromPoint(clientX, clientY)
-  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .chord-remove, .variant-tabs, .loupe, .stage-direction, .modulation-line, .modulation-add')) return null
+  if (!el || !host.value?.contains(el) || el.closest('.repeat-toggle, .popup, .chord-remove, .variant-tabs, .loupe, .stage-direction, .modulation-line, .modulation-add, .chorus-copy')) return null
   // Вне колонки текста (правее короткой строки, в поле листа) — часть, на
   // высоте которой клик: колонка шириной по самой длинной строке, и клик
   // «в конец строки» правее неё иначе пропадал бы
@@ -1475,6 +1583,7 @@ html.dark .loupe :deep(.lifted) {
   bottom: 0.45rem;
   left: 0;
   padding: 0 0.4rem;
+  white-space: nowrap;
   border-style: dashed;
   background: transparent;
   opacity: 0;
@@ -1485,9 +1594,15 @@ html.dark .loupe :deep(.lifted) {
 .modulation-add:hover .mod-add,
 .mod-add:focus-visible,
 .modulation-add:has(+ .song-part:hover) .mod-add { opacity: 0.8; }
+/* «+ модуляция припева» — в промежутке под последним куплетом */
+.modulation-add.after .mod-add { bottom: auto; top: 0.2rem; }
+.song-part:hover + .modulation-add.after .mod-add { opacity: 0.8; }
 @media (hover: none) {
   .mod-add { opacity: 0.45; }
 }
+/* Копия припева в новой тональности — только для просмотра: бледная, как
+   вычисленные аккорды; нажатия на ней ничего не ставят */
+.chorus-copy { opacity: 0.55; cursor: default; }
 /* Пока открыт аккорд или его тащат, «+ модуляция» не нужна и только
    заслоняет надписи над строкой — скрыта совсем, и на телефоне тоже */
 .popup-open .mod-add,
